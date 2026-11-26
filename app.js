@@ -645,16 +645,33 @@ function examView() {
 
 function odontogramView() {
   const data = getCurrentPatient().odontogram;
-  const allTeeth = ["18","17","16","15","14","13","12","11","21","22","23","24","25","26","27","28","48","47","46","45","44","43","42","41","31","32","33","34","35","36","37","38","55","54","53","52","51","61","62","63","64","65","85","84","83","82","81","71","72","73","74","75"];
   const tooth = n => {
     const status = data[n];
     const klass = status === "Cariado" ? "cariado" : status === "Restaurado" ? "restaurado" : status === "Ausente" ? "ausente" : "";
     return `<button class="tooth ${klass}" data-tooth="${n}">${n}</button>`;
   };
+  const quadrant = (title, teeth) => `
+    <div class="tooth-quadrant">
+      <span class="quadrant-title">${title}</span>
+      <div class="tooth-set">${teeth.map(tooth).join("")}</div>
+    </div>`;
   return `${heading("Odontograma")}<div class="wizard-layout">${stepList("odontograma")}<section class="card form-card">
     <div class="form-card-header"><h2>Mapeamento dental</h2><span class="status pending">Em edição</span></div>
     <div class="dental-statuses">${["Hígido","Cariado","Restaurado","Ausente"].map(s => `<button class="status-chip ${dentalStatus === s ? "active" : ""}" data-status="${s}">${s}</button>`).join("")}</div>
-    <div class="odontogram-panel"><div><div class="tooth-set permanent">${allTeeth.slice(0,16).map(tooth).join("")}</div><div style="height:12px"></div><div class="tooth-set permanent">${allTeeth.slice(16,32).map(tooth).join("")}</div><div style="height:18px"></div><div class="tooth-set">${allTeeth.slice(32,42).map(tooth).join("")}</div><div style="height:8px"></div><div class="tooth-set">${allTeeth.slice(42).map(tooth).join("")}</div></div>
+    <div class="odontogram-panel">
+      <div class="odontogram-chart">
+        <div class="jaw-label">Maxilar superior</div>
+        <div class="jaw-row">
+          ${quadrant("Superior direito", ["55", "54", "53", "52", "51"])}
+          ${quadrant("Superior esquerdo", ["61", "62", "63", "64", "65"])}
+        </div>
+        <div class="midline-label">Linha média</div>
+        <div class="jaw-label">Mandíbula inferior</div>
+        <div class="jaw-row">
+          ${quadrant("Inferior esquerdo", ["71", "72", "73", "74", "75"])}
+          ${quadrant("Inferior direito", ["85", "84", "83", "82", "81"])}
+        </div>
+      </div>
     <aside class="legend"><strong>Legenda</strong><div class="legend-item"><span class="legend-dot"></span> Hígido</div><div class="legend-item"><span class="legend-dot cariado"></span> Cariado</div><div class="legend-item"><span class="legend-dot restaurado"></span> Restaurado</div><div class="legend-item"><span class="legend-dot ausente"></span> Ausente</div></aside></div>
     <div class="form-footer"><button class="btn btn-outline" data-view="exame">${icon("arrow-left")} Voltar</button><button class="btn btn-primary" data-next="imagens">Continuar ${icon("arrow-right")}</button></div>
   </section></div>`;

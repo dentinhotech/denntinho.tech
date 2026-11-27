@@ -1,10 +1,18 @@
+create table if not exists public.schools (
+  id uuid primary key default gen_random_uuid(),
+  name text not null unique,
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
 create table if not exists public.profiles (
   id uuid primary key references auth.users (id) on delete cascade,
   full_name text not null default '',
   role text not null default 'Aluno'
-    check (role in ('Aluno', 'Professor', 'Secretario')),
+    check (role in ('Aluno', 'Professor', 'Secretario', 'SuperAdmin')),
   account_status text not null default 'Pendente'
     check (account_status in ('Pendente', 'Aprovado', 'Rejeitado')),
+  school_id uuid references public.schools (id) on delete set null,
   created_at timestamptz not null default now()
 );
 
@@ -60,6 +68,10 @@ alter table public.profiles
   add column if not exists account_status text;
 
 alter table public.profiles
+  add column if not exists school_id uuid
+  references public.schools (id) on delete set null;
+
+alter table public.profiles
   alter column account_status set default 'Pendente';
 
 update public.profiles
@@ -73,7 +85,7 @@ do $$
 begin
   alter table public.profiles drop constraint if exists profiles_role_check;
   alter table public.profiles add constraint profiles_role_check
-    check (role in ('Aluno', 'Professor', 'Secretario'));
+    check (role in ('Aluno', 'Professor', 'Secretario', 'SuperAdmin'));
   alter table public.profiles drop constraint if exists profiles_account_status_check;
   alter table public.profiles add constraint profiles_account_status_check
     check (account_status in ('Pendente', 'Aprovado', 'Rejeitado'));
@@ -84,6 +96,8 @@ create index if not exists patient_records_owner_id_idx
   on public.patient_records (owner_id);
 create index if not exists patient_records_status_idx
   on public.patient_records (status);
+create index if not exists profiles_school_id_idx
+  on public.profiles (school_id);
 
 create or replace function public.handle_new_user()
 returns trigger
@@ -91,13 +105,30 @@ language plpgsql
 security definer
 set search_path = public
 as $$
+declare
+  requested_role text := coalesce(new.raw_user_meta_data ->> 'requested_role', '');
+  requested_school_id uuid := nullif(new.raw_user_meta_data ->> 'school_id', '')::uuid;
 begin
-  insert into public.profiles (id, full_name, role, account_status)
+  if requested_role not in ('Aluno', 'Professor') then
+    raise exception 'O perfil solicitado deve ser Aluno ou Professor.';
+  end if;
+
+  if requested_school_id is null or not exists (
+    select 1
+    from public.schools
+    where id = requested_school_id
+      and active
+  ) then
+    raise exception 'Selecione uma escola ativa.';
+  end if;
+
+  insert into public.profiles (id, full_name, role, account_status, school_id)
   values (
     new.id,
     coalesce(new.raw_user_meta_data ->> 'full_name', ''),
-    'Aluno',
-    'Pendente'
+    requested_role,
+    'Pendente',
+    requested_school_id
   );
   return new;
 end;
@@ -137,7 +168,37 @@ as $$
     where id = auth.uid()
       and role = 'Secretario'
       and account_status = 'Aprovado'
+      and school_id is not null
   );
+$$;
+
+create or replace function public.current_user_is_super_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1
+    from public.profiles
+    where id = auth.uid()
+      and role = 'SuperAdmin'
+      and account_status = 'Aprovado'
+  );
+$$;
+
+create or replace function public.current_user_school_id()
+returns uuid
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select school_id
+  from public.profiles
+  where id = auth.uid()
+  limit 1;
 $$;
 
 create or replace function public.touch_updated_at()
@@ -243,24 +304,55 @@ revoke all on function public.prevent_student_approval_changes() from public;
 alter table public.profiles enable row level security;
 alter table public.patient_records enable row level security;
 
-grant select, update (full_name, role, account_status) on public.profiles to authenticated;
+grant select, update (full_name, role, account_status, school_id) on public.profiles to authenticated;
 grant select, insert, update, delete on public.patient_records to authenticated;
+grant select on public.schools to anon, authenticated;
+grant insert, update, delete on public.schools to authenticated;
 grant usage on schema public to authenticated;
+grant usage on schema public to anon;
 
 create or replace function public.protect_profile_role()
 returns trigger
 language plpgsql
 set search_path = public
 as $$
+declare
+  is_super_admin boolean;
+  is_secretario boolean;
+  secretary_school_id uuid;
 begin
-  if auth.uid() is not null
-    and not public.current_user_is_secretario()
-    and (
-      new.role is distinct from old.role
-      or new.account_status is distinct from old.account_status
-    )
+  if auth.uid() is null or (
+    new.role is not distinct from old.role
+    and new.account_status is not distinct from old.account_status
+    and new.school_id is not distinct from old.school_id
+  ) then
+    return new;
+  end if;
+
+  select public.current_user_is_super_admin() into is_super_admin;
+  select public.current_user_is_secretario() into is_secretario;
+
+  if coalesce(is_super_admin, false) then
+    if old.id = auth.uid() then
+      raise exception 'O super administrador nao pode alterar o proprio papel, status ou escola.';
+    end if;
+    return new;
+  end if;
+
+  if not coalesce(is_secretario, false) then
+    raise exception 'Somente secretaria ou super administrador pode alterar papel, aprovacao ou escola.';
+  end if;
+
+  select public.current_user_school_id() into secretary_school_id;
+
+  if old.role not in ('Aluno', 'Professor')
+    or new.role not in ('Aluno', 'Professor')
+    or old.school_id is distinct from secretary_school_id
+    or new.school_id is distinct from secretary_school_id
+    or old.account_status <> 'Pendente'
+    or new.account_status not in ('Aprovado', 'Rejeitado')
   then
-    raise exception 'Somente secretaria pode alterar papel ou aprovacao da conta.';
+    raise exception 'A secretaria so pode aprovar alunos e professores pendentes da propria escola.';
   end if;
   return new;
 end;
@@ -286,13 +378,55 @@ create policy "Users update own profile name"
 drop policy if exists "Secretaries read all profiles" on public.profiles;
 create policy "Secretaries read all profiles"
   on public.profiles for select to authenticated
-  using (public.current_user_is_secretario());
+  using (
+    public.current_user_is_secretario()
+    and role in ('Aluno', 'Professor')
+    and school_id = public.current_user_school_id()
+  );
 
 drop policy if exists "Secretaries update all profiles" on public.profiles;
 create policy "Secretaries update all profiles"
   on public.profiles for update to authenticated
-  using (public.current_user_is_secretario())
-  with check (public.current_user_is_secretario());
+  using (
+    public.current_user_is_secretario()
+    and role in ('Aluno', 'Professor')
+    and school_id = public.current_user_school_id()
+    and account_status = 'Pendente'
+  )
+  with check (
+    public.current_user_is_secretario()
+    and role in ('Aluno', 'Professor')
+    and school_id = public.current_user_school_id()
+  );
+
+drop policy if exists "Super admins read all profiles" on public.profiles;
+create policy "Super admins read all profiles"
+  on public.profiles for select to authenticated
+  using (public.current_user_is_super_admin());
+
+drop policy if exists "Super admins update all profiles" on public.profiles;
+create policy "Super admins update all profiles"
+  on public.profiles for update to authenticated
+  using (public.current_user_is_super_admin())
+  with check (public.current_user_is_super_admin());
+
+alter table public.schools enable row level security;
+
+drop policy if exists "Super admins manage schools" on public.schools;
+create policy "Super admins manage schools"
+  on public.schools for all to authenticated
+  using (public.current_user_is_super_admin())
+  with check (public.current_user_is_super_admin());
+
+drop policy if exists "Active schools are readable" on public.schools;
+create policy "Active schools are readable"
+  on public.schools for select to authenticated
+  using (active);
+
+drop policy if exists "Public can read active schools" on public.schools;
+create policy "Public can read active schools"
+  on public.schools for select to anon
+  using (active);
 
 drop policy if exists "Owners and professors read patient records" on public.patient_records;
 create policy "Owners and professors read patient records"
@@ -478,13 +612,24 @@ language plpgsql
 security definer
 set search_path = public
 as $$
+declare
+  secretary_school_id uuid;
 begin
   if auth.uid() is null or not public.current_user_is_secretario() then
     raise exception 'Somente secretaria pode aprovar contas.';
   end if;
 
+  select school_id
+  into secretary_school_id
+  from public.profiles
+  where id = auth.uid();
+
+  if secretary_school_id is null then
+    raise exception 'A conta da secretaria precisa estar associada a uma escola.';
+  end if;
+
   if approved then
-    if approved_role not in ('Aluno', 'Professor', 'Secretario') then
+    if approved_role is null or approved_role not in ('Aluno', 'Professor') then
       raise exception 'Papel informado invalido.';
     end if;
 
@@ -492,12 +637,16 @@ begin
     set role = approved_role,
         account_status = 'Aprovado'
     where id = account_id
-      and account_status = 'Pendente';
+      and account_status = 'Pendente'
+      and role in ('Aluno', 'Professor')
+      and school_id = secretary_school_id;
   else
     update public.profiles
     set account_status = 'Rejeitado'
     where id = account_id
-      and account_status = 'Pendente';
+      and account_status = 'Pendente'
+      and role in ('Aluno', 'Professor')
+      and school_id = secretary_school_id;
   end if;
 
   if not found then
@@ -508,8 +657,73 @@ $$;
 
 revoke all on function public.current_user_is_secretario() from public;
 grant execute on function public.current_user_is_secretario() to authenticated;
+revoke all on function public.current_user_is_super_admin() from public;
+grant execute on function public.current_user_is_super_admin() to authenticated;
+revoke all on function public.current_user_school_id() from public;
+grant execute on function public.current_user_school_id() to authenticated;
 revoke all on function public.review_user_account(uuid, text, boolean) from public;
 grant execute on function public.review_user_account(uuid, text, boolean) to authenticated;
+
+create or replace function public.delete_user_account(account_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  target_role text;
+  target_status text;
+  remaining_super_admins bigint;
+begin
+  if auth.uid() is null or not public.current_user_is_super_admin() then
+    raise exception 'Somente o Super Admin pode excluir contas.';
+  end if;
+
+  if account_id is null or account_id = auth.uid() then
+    raise exception 'Nao e permitido excluir a propria conta.';
+  end if;
+
+  perform profile.id
+  from public.profiles as profile
+  where profile.role = 'SuperAdmin'
+    and profile.account_status = 'Aprovado'
+  order by profile.id
+  for update;
+
+  select profile.role, profile.account_status
+  into target_role, target_status
+  from public.profiles as profile
+  where profile.id = account_id
+  for update;
+
+  if not found then
+    raise exception 'Conta nao encontrada.';
+  end if;
+
+  if target_role = 'SuperAdmin' and target_status = 'Aprovado' then
+    select count(*)
+    into remaining_super_admins
+    from public.profiles as profile
+    where profile.role = 'SuperAdmin'
+      and profile.account_status = 'Aprovado'
+      and profile.id <> account_id;
+
+    if remaining_super_admins = 0 then
+      raise exception 'Nao e permitido excluir o ultimo Super Admin ativo.';
+    end if;
+  end if;
+
+  delete from auth.users
+  where id = account_id;
+
+  if not found then
+    raise exception 'A conta de autenticacao nao foi encontrada.';
+  end if;
+end;
+$$;
+
+revoke all on function public.delete_user_account(uuid) from public, anon, authenticated;
+grant execute on function public.delete_user_account(uuid) to authenticated;
 
 insert into storage.buckets (id, name, public)
 values ('radiografia', 'radiografia', false)
@@ -556,4 +770,20 @@ create policy "Students delete own patient images"
     bucket_id = 'radiografia'
     and (storage.foldername(name))[1] = auth.uid()::text
     and not public.current_user_is_professor()
+  );
+
+drop policy if exists "Super admins read patient image metadata" on storage.objects;
+create policy "Super admins read patient image metadata"
+  on storage.objects for select to authenticated
+  using (
+   bucket_id = 'radiografia'
+   and public.current_user_is_super_admin()
+  );
+
+drop policy if exists "Super admins delete patient images" on storage.objects;
+create policy "Super admins delete patient images"
+  on storage.objects for delete to authenticated
+  using (
+   bucket_id = 'radiografia'
+   and public.current_user_is_super_admin()
   );

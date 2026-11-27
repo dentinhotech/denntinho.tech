@@ -26,38 +26,45 @@ configuracao de Authentication do projeto. Se o link de confirmacao expirar,
 informe o e-mail no login e use **Reenviar confirmacao de e-mail**; utilize o
 link mais recente uma unica vez.
 
-## Contas e permissoes
+## Contas, escolas e permissoes
 
-- O cadastro publico cria somente contas de **Aluno**.
-- A escolha do perfil na tela de login nao concede permissao: o perfil real vem
-  da tabela `profiles`.
-- Todo cadastro novo fica com status **Pendente** ate a secretaria aprovar.
-- Alunos e professores entram pelo `index.html`; a secretaria usa o portal
-  separado `secretaria.html`, que nao aparece como opcao no login geral.
-- O portal tem codigo proprio em `secretaria.js` e `secretaria-config.js`.
-  Reutiliza a mesma URL e chave publica do projeto, mas mantem uma sessao de
-  autenticacao separada do app principal.
-- Compartilhe o endereco direto do portal somente com a secretaria, por exemplo
-  `https://seu-dominio/secretaria.html`. O acesso ainda exige uma conta
-  aprovada com papel **Secretario**.
-- Pelo portal, a secretaria pode aprovar cada cadastro como **Aluno**,
-  **Professor** ou **Secretario**.
-- Para criar a primeira secretaria em um banco novo, cadastre uma conta pelo app,
-  confirme o e-mail se necessario e execute no SQL Editor:
-
-  ```sql
-  update public.profiles
-  set role = 'Secretario', account_status = 'Aprovado'
-  where id = (select id from auth.users where email = 'secretaria@exemplo.com');
-  ```
-- Para conceder acesso de **Professor**, crie/confirme a conta pelo app e depois
-  execute no SQL Editor, como administrador, substituindo o e-mail:
+- Novos alunos e professores escolhem uma escola existente e ficam com status
+  **Pendente** ate a secretaria/diretor daquela escola avaliar a conta.
+- A escolha do perfil no cadastro so permite solicitar **Aluno** ou
+  **Professor**. O banco valida esses dois papeis e a escola ativa; nao e
+  possivel criar uma conta de secretaria ou Super Admin pelo cadastro publico.
+- A secretaria acessa `secretaria.html` com uma conta aprovada e associada a uma
+  escola. Ela pode aprovar ou rejeitar somente alunos e professores pendentes
+  da propria escola.
+- O Super Admin acessa o app principal por `index.html`. No painel pode consultar
+  todos os perfis, associar usuarios a escolas, promover contas existentes a
+  secretaria/diretor ou Super Admin, alterar status, excluir contas e
+  cadastrar/ativar/desativar escolas. A exclusao remove a conta de autenticacao,
+  os prontuarios e os anexos associados; nao e permitido excluir a propria
+  conta nem o ultimo Super Admin ativo.
+- O painel promove contas que ja foram criadas pelo fluxo de cadastro; ele nao
+  cria credenciais de autenticacao nem define senhas.
+- Para iniciar, execute no SQL Editor a criacao da primeira escola e promova
+  uma conta existente de secretaria a Super Admin. Substitua os valores:
 
   ```sql
+  insert into public.schools (name)
+  values ('IEEP')
+  on conflict (name) do nothing;
+
   update public.profiles
-  set role = 'Professor', account_status = 'Aprovado'
-  where id = (select id from auth.users where email = 'professor@exemplo.com');
+  set role = 'SuperAdmin',
+      account_status = 'Aprovado',
+      school_id = (select id from public.schools where name = 'Nome da Escola')
+  where id = (
+    select id from auth.users where email = 'dentinhotech@gmail.com'
+  );
   ```
+
+- Contas antigas que nao possuem escola devem ser associadas a uma no painel do
+  Super Admin. Isso e necessario para que secretarias possam aprovar cadastros.
+- As permissoes sao aplicadas no Postgres por RLS e funcoes protegidas; esconder
+  botoes na interface nao substitui essas regras.
 
 - Alunos acessam e alteram apenas seus proprios prontuarios.
 - Professores podem consultar prontuarios e aprovar com uma nota obrigatoria de
@@ -67,7 +74,8 @@ link mais recente uma unica vez.
   novamente para avaliacao. Nota, justificativa e identificacao do professor
   ficam protegidas no banco e acompanham o PDF do prontuario.
 - Se o banco ja existir, execute novamente `supabase/schema.sql` no SQL Editor
-  para aplicar as novas colunas, status e funcoes de avaliacao.
+  para aplicar as novas colunas, status e funcoes de avaliacao e exclusao de
+  contas.
 - Os arquivos ficam no bucket privado `radiografia`, com caminhos limitados
   ao usuario que fez o envio. Professores podem visualiza-los por links
   temporarios assinados.

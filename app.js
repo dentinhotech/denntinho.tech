@@ -9,6 +9,9 @@ let currentRole = "Aluno";
 let currentUserId = null;
 let currentUserName = "";
 let pendingAccounts = [];
+let signupSchools = [];
+let adminProfiles = [];
+let adminSchools = [];
 
 function getInitials(name) {
   return name
@@ -213,7 +216,7 @@ async function loadPendingAccounts() {
 
   const { data, error } = await supabaseClient
     .from("profiles")
-    .select("id, full_name, role, account_status, created_at")
+    .select("id, full_name, role, account_status, created_at, school_id")
     .order("created_at", { ascending: false });
 
   if (error) {
@@ -222,6 +225,80 @@ async function loadPendingAccounts() {
 
   pendingAccounts = (data || []).filter(profile => profile.account_status === "Pendente");
   return { ok: true };
+}
+
+async function loadSignupSchools() {
+  const schoolSelect = document.getElementById("signupSchool");
+  if (!schoolSelect || !supabaseClient) return;
+
+  const { data, error } = await supabaseClient
+    .from("schools")
+    .select("id, name")
+    .eq("active", true)
+    .order("name");
+
+  if (error) {
+    showToast(`Não foi possível carregar as escolas: ${error.message}`);
+    return;
+  }
+
+  signupSchools = data || [];
+  schoolSelect.innerHTML = `<option value="">Selecione uma escola</option>` +
+    signupSchools.map(school =>
+      `<option value="${esc(school.id)}">${esc(school.name)}</option>`
+    ).join("");
+}
+
+async function loadAdminData() {
+  const [profilesResult, schoolsResult] = await Promise.all([
+    supabaseClient
+      .from("profiles")
+      .select("id, full_name, role, account_status, school_id, created_at")
+      .order("created_at", { ascending: false }),
+    supabaseClient
+      .from("schools")
+      .select("id, name, active, created_at")
+      .order("name")
+  ]);
+
+  if (profilesResult.error || schoolsResult.error) {
+    return {
+      ok: false,
+      error: profilesResult.error?.message || schoolsResult.error?.message
+    };
+  }
+
+  adminProfiles = profilesResult.data || [];
+  adminSchools = schoolsResult.data || [];
+  return { ok: true };
+}
+
+async function listUserImagePaths(userId, folder = userId) {
+  const paths = [];
+  let offset = 0;
+  const limit = 1000;
+
+  while (true) {
+    const { data, error } = await supabaseClient.storage
+      .from("radiografia")
+      .list(folder, { limit, offset });
+    if (error) throw error;
+
+    for (const item of data || []) {
+      const path = `${folder}/${item.name}`;
+      if (item.id === null) {
+        const nestedPaths = await listUserImagePaths(userId, path);
+        for (const nestedPath of nestedPaths) paths.push(nestedPath);
+      } else {
+        paths.push(path);
+      }
+    }
+
+    if (!data || data.length < limit) break;
+    offset += limit;
+  }
+
+  return paths;
 }
 
 async function savePatients(patient = getCurrentPatient()) {
@@ -303,7 +380,7 @@ function showToast(message = "Alterações salvas") {
 async function activateSession(user, expectedRole, requestedName = "") {
   const { data: profile, error } = await supabaseClient
     .from("profiles")
-    .select("full_name, role, account_status")
+    .select("full_name, role, account_status, school_id")
     .eq("id", user.id)
     .single();
 
@@ -316,6 +393,12 @@ async function activateSession(user, expectedRole, requestedName = "") {
   if (isSecretaryPortal && profile.role !== "Secretario") {
     await supabaseClient.auth.signOut();
     showToast("Este portal é exclusivo para contas da secretaria.");
+    return false;
+  }
+
+  if (isSecretaryPortal && profile.role === "Secretario" && !profile.school_id) {
+    await supabaseClient.auth.signOut();
+    showToast("Solicite ao Super Admin a associação da sua conta a uma escola.");
     return false;
   }
 
@@ -334,7 +417,7 @@ async function activateSession(user, expectedRole, requestedName = "") {
     return false;
   }
 
-  if (expectedRole && profile.role !== expectedRole) {
+  if (profile.role !== "SuperAdmin" && expectedRole && profile.role !== expectedRole) {
     await supabaseClient.auth.signOut();
     showToast(`Esta conta está cadastrada como ${profile.role}. Selecione esse perfil para entrar.`);
     return false;
@@ -357,6 +440,22 @@ async function activateSession(user, expectedRole, requestedName = "") {
   }
 
   currentView = "dashboard";
+  if (currentRole === "SuperAdmin") {
+    const adminResult = await loadAdminData();
+    if (!adminResult.ok) {
+      await supabaseClient.auth.signOut();
+      currentUserId = null;
+      currentRole = "Aluno";
+      currentView = "login";
+      render();
+      showToast(`Erro ao carregar o painel administrativo: ${adminResult.error}`);
+      return false;
+    }
+    currentView = "superadmin-accounts";
+    render();
+    return true;
+  }
+
   if (currentRole === "Secretario") {
     const accountsResult = await loadPendingAccounts();
     if (!accountsResult.ok) {
@@ -409,9 +508,10 @@ function loginView() {
             <label class="role-option"><input type="radio" name="role" value="Aluno" checked><span>${icon("graduation-cap")} Aluno</span></label>
             <label class="role-option"><input type="radio" name="role" value="Professor"><span>${icon("user-round")} Professor</span></label>
           </div>`}
+          ${isSecretaryPortal ? "" : `<div class="field"><label for="signupSchool">Escola para o cadastro</label><div class="input-wrap"><select id="signupSchool"><option value="">Carregando escolas...</option></select></div></div>`}
           <div class="login-actions"><label class="remember"><input type="checkbox" checked> Lembrar-me</label><button type="button" class="text-button" id="forgotPassword">Esqueceu a senha?</button></div>
           <button class="btn btn-primary btn-full" type="submit">Entrar ${icon("arrow-right")}</button>
-          ${isSecretaryPortal ? "" : `<button class="btn btn-outline btn-full" type="button" id="signupButton" style="margin-top:10px">Criar conta de aluno</button>`}
+          ${isSecretaryPortal ? "" : `<button class="btn btn-outline btn-full" type="button" id="signupButton" style="margin-top:10px">Criar conta</button>`}
           <button class="text-button" type="button" id="resendConfirmation" style="display:block;margin:14px auto 0">Reenviar confirmação de e-mail</button>
         </form>
       </section>
@@ -444,16 +544,22 @@ function loginView() {
       showToast("Configure a URL e a chave anon do Supabase em supabase-config.js.");
       return;
     }
-    if (document.querySelector('input[name="role"]:checked')?.value !== "Aluno") {
-      showToast("Novas contas são de aluno. Um administrador do Supabase atribui o perfil Professor.");
-      return;
-    }
 
     const name = document.getElementById("fullName").value.trim();
     const email = document.getElementById("email").value.trim();
     const password = document.getElementById("password").value;
+    const requestedRole = document.querySelector('input[name="role"]:checked')?.value || "Aluno";
+    const schoolId = document.getElementById("signupSchool")?.value || "";
+    if (!["Aluno", "Professor"].includes(requestedRole)) {
+      showToast("O cadastro público está disponível somente para alunos e professores.");
+      return;
+    }
     if (!name || !email || password.length < 8) {
       showToast("Informe nome, e-mail válido e senha com pelo menos 8 caracteres.");
+      return;
+    }
+    if (!schoolId) {
+      showToast("Selecione a escola para solicitar o cadastro.");
       return;
     }
 
@@ -461,7 +567,11 @@ function loginView() {
       email,
       password,
       options: {
-        data: { full_name: name },
+        data: {
+          full_name: name,
+          requested_role: requestedRole,
+          school_id: schoolId
+        },
         emailRedirectTo: window.location.origin + window.location.pathname
       }
     });
@@ -473,7 +583,7 @@ function loginView() {
       showToast("Conta criada. Confirme o endereço pelo link enviado ao seu e-mail para entrar.");
       return;
     }
-    await activateSession(data.user, "Aluno", name);
+    await activateSession(data.user, requestedRole, name);
   });
   document.getElementById("resendConfirmation").addEventListener("click", async () => {
     const email = document.getElementById("email").value.trim();
@@ -503,12 +613,102 @@ function loginView() {
     showToast(error ? `Erro ao solicitar recuperação: ${error.message}` : "Solicitação de recuperação enviada por e-mail.");
   });
   initIcons();
+  loadSignupSchools();
+}
+
+function adminSchoolOptions(selectedSchoolId = "") {
+  const options = [`<option value="">Sem escola</option>`];
+  for (const school of adminSchools) {
+    const label = school.active ? school.name : `${school.name} (inativa)`;
+    options.push(
+      `<option value="${esc(school.id)}" ${school.id === selectedSchoolId ? "selected" : ""}>${esc(label)}</option>`
+    );
+  }
+  return options.join("");
+}
+
+function superAdminAccountsView() {
+  const rows = adminProfiles.map(profile => {
+    const isSelf = profile.id === currentUserId;
+    const createdAt = profile.created_at
+      ? new Date(profile.created_at).toLocaleDateString("pt-BR")
+      : "—";
+    return `
+      <tr>
+        <td>${esc(profile.full_name || "Sem nome")}<small class="admin-account-id">${esc(profile.id)}</small></td>
+        <td><select class="form-control admin-select" data-admin-role="${esc(profile.id)}" ${isSelf ? "disabled" : ""}>
+          <option value="Aluno" ${profile.role === "Aluno" ? "selected" : ""}>Aluno</option>
+          <option value="Professor" ${profile.role === "Professor" ? "selected" : ""}>Professor</option>
+          <option value="Secretario" ${profile.role === "Secretario" ? "selected" : ""}>Secretário/Diretor</option>
+          <option value="SuperAdmin" ${profile.role === "SuperAdmin" ? "selected" : ""}>Super Admin</option>
+        </select></td>
+        <td><select class="form-control admin-select" data-admin-status="${esc(profile.id)}" ${isSelf ? "disabled" : ""}>
+          <option value="Pendente" ${profile.account_status === "Pendente" ? "selected" : ""}>Pendente</option>
+          <option value="Aprovado" ${profile.account_status === "Aprovado" ? "selected" : ""}>Aprovado</option>
+          <option value="Rejeitado" ${profile.account_status === "Rejeitado" ? "selected" : ""}>Rejeitado</option>
+        </select></td>
+        <td><select class="form-control admin-select" data-admin-school="${esc(profile.id)}" ${isSelf ? "disabled" : ""}>
+          ${adminSchoolOptions(profile.school_id)}
+        </select></td>
+        <td>${createdAt}</td>
+        <td><div class="admin-account-actions">
+          <button class="btn btn-primary" type="button" data-admin-save="${esc(profile.id)}" ${isSelf ? "disabled" : ""}>${icon("save")} Salvar</button>
+          <button class="btn btn-danger" type="button" data-admin-delete="${esc(profile.id)}" ${isSelf ? "disabled" : ""}>${icon("trash-2")} Excluir</button>
+        </div></td>
+      </tr>`;
+  }).join("");
+
+  return `
+    <div class="page-heading">
+      <div><h1>Usuários e equipes</h1><p>Consulte todas as contas, atribua escolas e gerencie os papéis.</p></div>
+      <button class="btn btn-outline" type="button" id="refreshAdmin">${icon("refresh-cw")} Atualizar</button>
+    </div>
+    <section class="card">
+      <div class="card-header">
+        <h2>${adminProfiles.length} contas cadastradas</h2>
+        <span>Para criar uma secretaria/diretor, selecione essa função em uma conta existente.</span>
+      </div>
+      <div class="admin-table-wrap">
+        <table class="patient-table admin-table">
+          <thead><tr><th>Nome / ID</th><th>Função</th><th>Status</th><th>Escola</th><th>Cadastro</th><th>Ações</th></tr></thead>
+          <tbody>${rows || `<tr><td colspan="6">Nenhuma conta cadastrada.</td></tr>`}</tbody>
+        </table>
+      </div>
+    </section>`;
+}
+
+function superAdminSchoolsView() {
+  const rows = adminSchools.map(school => `
+    <tr>
+      <td>${esc(school.name)}</td>
+      <td><span class="status ${school.active ? "complete" : "pending"}">${school.active ? "Ativa" : "Inativa"}</span></td>
+      <td><button class="btn btn-outline" type="button" data-toggle-school="${esc(school.id)}">${school.active ? "Desativar" : "Ativar"}</button></td>
+    </tr>`).join("");
+
+  return `
+    <div class="page-heading">
+      <div><h1>Escolas</h1><p>Cadastre e mantenha as escolas disponíveis para novos alunos e professores.</p></div>
+      <button class="btn btn-outline" type="button" id="refreshAdmin">${icon("refresh-cw")} Atualizar</button>
+    </div>
+    <section class="card admin-school-card">
+      <form id="createSchoolForm" class="admin-school-form">
+        <label class="field"><span class="field-label">Nome da escola</span><input class="form-control" id="newSchoolName" maxlength="160" required></label>
+        <button class="btn btn-primary" type="submit">${icon("plus")} Cadastrar escola</button>
+      </form>
+      <div class="admin-table-wrap">
+        <table class="patient-table admin-table">
+          <thead><tr><th>Escola</th><th>Status</th><th>Ação</th></tr></thead>
+          <tbody>${rows || `<tr><td colspan="3">Nenhuma escola cadastrada.</td></tr>`}</tbody>
+        </table>
+      </div>
+    </section>`;
 }
 
 function shell(content) {
   const professorMenu = currentRole === "Professor";
   const secretaryMenu = currentRole === "Secretario";
-  const profileName = currentUserName || (secretaryMenu ? "Secretaria" : professorMenu ? "Professor" : "Aluno");
+  const superAdminMenu = currentRole === "SuperAdmin";
+  const profileName = currentUserName || (superAdminMenu ? "Super Admin" : secretaryMenu ? "Secretaria" : professorMenu ? "Professor" : "Aluno");
   if (isSecretaryPortal) {
     app.innerHTML = `
       <div class="secretary-portal">
@@ -522,7 +722,10 @@ function shell(content) {
     return;
   }
 
-  const navigation = secretaryMenu
+  const navigation = superAdminMenu
+    ? `<button class="nav-item ${currentView === "superadmin-accounts" ? "active" : ""}" data-view="superadmin-accounts">${icon("users")}<span>Usuários e equipes</span></button>
+      <button class="nav-item ${currentView === "superadmin-schools" ? "active" : ""}" data-view="superadmin-schools">${icon("school")}<span>Escolas</span></button>`
+    : secretaryMenu
     ? `<button class="nav-item ${currentView === "secretaria-aprovacao" ? "active" : ""}" data-view="secretaria-aprovacao">${icon("shield-check")}<span>Aprovar cadastros</span></button>`
     : `<button class="nav-item ${currentView === "dashboard" ? "active" : ""}" data-view="dashboard">${icon("layout-dashboard")}<span>Painel inicial</span></button>
       ${professorMenu
@@ -536,17 +739,17 @@ function shell(content) {
   app.innerHTML = `
     <div class="app-shell">
       <aside class="sidebar" id="sidebar">
-        <div class="side-brand"><div class="side-mark"><img src="logo.png" alt=""></div><div class="side-name">DENTINHO TECH<small>Odontopediatria</small></div></div>
+        <div class="side-brand"><div class="side-mark"><img src="logo.png" alt=""></div><div class="side-name">DENTINHO TECH<small>${superAdminMenu ? "Administração geral" : "Odontopediatria"}</small></div></div>
         <nav class="side-nav">
           ${navigation}
         </nav>
-        <div class="side-profile"><div class="avatar">${esc(getInitials(profileName))}</div><div class="profile-copy"><strong>${esc(profileName)}</strong><span>${secretaryMenu ? "Secretaria" : professorMenu ? "Professor(a)" : "Aluno(a)"}</span></div><button class="icon-btn" id="logout">${icon("log-out")}</button></div>
+        <div class="side-profile"><div class="avatar">${esc(getInitials(profileName))}</div><div class="profile-copy"><strong>${esc(profileName)}</strong><span>${superAdminMenu ? "Super Administrador" : secretaryMenu ? "Secretaria" : professorMenu ? "Professor(a)" : "Aluno(a)"}</span></div><button class="icon-btn" id="logout">${icon("log-out")}</button></div>
       </aside>
       <main class="main">
         <header class="topbar">
           <button class="icon-btn mobile-menu" id="mobileMenu">${icon("menu")}</button>
-          <div class="top-search">${icon("search")}<input id="globalSearch" placeholder="Buscar paciente pelo nome..."></div>
-          <div class="top-actions"><button class="icon-btn" id="notifications">${icon("bell")}</button></div>
+          ${superAdminMenu ? `<strong class="topbar-label">Painel do Super Administrador</strong>` : `<div class="top-search">${icon("search")}<input id="globalSearch" placeholder="Buscar paciente pelo nome..."></div>
+          <div class="top-actions"><button class="icon-btn" id="notifications">${icon("bell")}</button></div>`}
         </header>
         <div class="content">${content}</div>
       </main>
@@ -674,9 +877,8 @@ function secretariaApprovalView() {
       <td><span class="status pending">Pendente</span></td>
       <td>
         <select class="form-control account-role" data-account-role="${profile.id}">
-          <option value="Aluno">Aluno</option>
-          <option value="Professor">Professor</option>
-          <option value="Secretario">Secretario</option>
+          <option value="Aluno" ${profile.role === "Aluno" ? "selected" : ""}>Aluno</option>
+          <option value="Professor" ${profile.role === "Professor" ? "selected" : ""}>Professor</option>
         </select>
       </td>
       <td>
@@ -1028,6 +1230,14 @@ function render() {
     currentView = "secretaria-aprovacao";
     content = secretariaApprovalView();
   }
+  else if (currentRole === "SuperAdmin") {
+    if (currentView === "superadmin-schools") {
+      content = superAdminSchoolsView();
+    } else {
+      currentView = "superadmin-accounts";
+      content = superAdminAccountsView();
+    }
+  }
   else if (currentView === "dashboard") content = dashboardView();
   else if (currentView === "professor-aprovacao") content = professorApprovalView();
   else if (currentView === "secretaria-aprovacao") content = secretariaApprovalView();
@@ -1075,6 +1285,145 @@ function bindEvents() {
   document.querySelectorAll("[data-view]").forEach(button => button.addEventListener("click", () => {
     currentView = button.dataset.view;
     render();
+  }));
+
+  document.getElementById("refreshAdmin")?.addEventListener("click", async () => {
+    const result = await loadAdminData();
+    if (!result.ok) {
+      showToast(`Erro ao atualizar o painel: ${result.error}`);
+      return;
+    }
+    render();
+  });
+
+  document.querySelectorAll("[data-admin-save]").forEach(button => button.addEventListener("click", async () => {
+    const accountId = button.dataset.adminSave;
+    const role = document.querySelector(`[data-admin-role="${accountId}"]`)?.value;
+    const accountStatus = document.querySelector(`[data-admin-status="${accountId}"]`)?.value;
+    const schoolId = document.querySelector(`[data-admin-school="${accountId}"]`)?.value || null;
+
+    if (!role || !accountStatus) {
+      showToast("Não foi possível ler o papel ou o status selecionado.");
+      return;
+    }
+    if (role === "Secretario" && !schoolId) {
+      showToast("Atribua uma escola ao secretário/diretor.");
+      return;
+    }
+
+    button.disabled = true;
+    const { error } = await supabaseClient
+      .from("profiles")
+      .update({ role, account_status: accountStatus, school_id: schoolId })
+      .eq("id", accountId);
+    if (error) {
+      button.disabled = false;
+      showToast(`Erro ao atualizar a conta: ${error.message}`);
+      return;
+    }
+
+    const result = await loadAdminData();
+    if (!result.ok) {
+      showToast(`Conta atualizada, mas houve um erro ao recarregar os dados: ${result.error}`);
+      return;
+    }
+    render();
+    showToast("Conta atualizada.");
+  }));
+
+  document.querySelectorAll("[data-admin-delete]").forEach(button => button.addEventListener("click", async () => {
+    const accountId = button.dataset.adminDelete;
+    const profile = adminProfiles.find(item => item.id === accountId);
+    if (!profile || profile.id === currentUserId) {
+      showToast("Esta conta não pode ser excluída.");
+      return;
+    }
+
+    const accountName = profile.full_name || "Sem nome";
+    if (!window.confirm(`Excluir permanentemente a conta de "${accountName}"? Os prontuários e anexos associados também serão excluídos.`)) {
+      return;
+    }
+
+    button.disabled = true;
+    const { error } = await supabaseClient.rpc("delete_user_account", {
+      account_id: accountId
+    });
+    if (error) {
+      button.disabled = false;
+      showToast(`Erro ao excluir a conta: ${error.message}`);
+      return;
+    }
+
+    let cleanupError = null;
+    try {
+      const paths = await listUserImagePaths(accountId);
+      for (let index = 0; index < paths.length; index += 100) {
+        const { error: removeError } = await supabaseClient.storage
+          .from("radiografia")
+          .remove(paths.slice(index, index + 100));
+        if (removeError) throw removeError;
+      }
+    } catch (error) {
+      cleanupError = error;
+    }
+
+    const result = await loadAdminData();
+    if (!result.ok) {
+      showToast(`Conta excluída, mas houve um erro ao atualizar a lista: ${result.error}`);
+      return;
+    }
+    render();
+    showToast(cleanupError
+      ? `Conta excluída, mas alguns anexos não puderam ser removidos: ${cleanupError.message}`
+      : "Conta, prontuários e anexos excluídos.");
+  }));
+
+  document.getElementById("createSchoolForm")?.addEventListener("submit", async event => {
+    event.preventDefault();
+    const name = document.getElementById("newSchoolName").value.trim();
+    if (!name) {
+      showToast("Informe o nome da escola.");
+      return;
+    }
+
+    const { error } = await supabaseClient.from("schools").insert({ name });
+    if (error) {
+      showToast(`Erro ao cadastrar a escola: ${error.message}`);
+      return;
+    }
+
+    const result = await loadAdminData();
+    if (!result.ok) {
+      showToast(`Escola cadastrada, mas houve um erro ao atualizar a lista: ${result.error}`);
+      return;
+    }
+    render();
+    showToast("Escola cadastrada.");
+  });
+
+  document.querySelectorAll("[data-toggle-school]").forEach(button => button.addEventListener("click", async () => {
+    const school = adminSchools.find(item => item.id === button.dataset.toggleSchool);
+    if (!school) {
+      showToast("Escola não encontrada na lista.");
+      return;
+    }
+
+    const { error } = await supabaseClient
+      .from("schools")
+      .update({ active: !school.active })
+      .eq("id", school.id);
+    if (error) {
+      showToast(`Erro ao alterar a escola: ${error.message}`);
+      return;
+    }
+
+    const result = await loadAdminData();
+    if (!result.ok) {
+      showToast(`Escola atualizada, mas houve um erro ao recarregar a lista: ${result.error}`);
+      return;
+    }
+    render();
+    showToast("Status da escola atualizado.");
   }));
 
   document.querySelectorAll("[data-approve-account]").forEach(button => button.addEventListener("click", async () => {
@@ -1143,7 +1492,8 @@ function bindEvents() {
     currentPatientId = null;
     patients = [];
     pendingAccounts = [];
-    pendingAccounts = [];
+    adminProfiles = [];
+    adminSchools = [];
     currentView = "login";
     render();
   });
@@ -1501,6 +1851,9 @@ async function initializeApp() {
       currentRole = "Aluno";
       currentPatientId = null;
       patients = [];
+      pendingAccounts = [];
+      adminProfiles = [];
+      adminSchools = [];
       currentView = "login";
       render();
     }

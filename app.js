@@ -742,8 +742,9 @@ function shell(content) {
         <div class="side-brand"><div class="side-mark"><img src="logo.png" alt=""></div><div class="side-name">DENTINHO TECH<small>${superAdminMenu ? "Administração geral" : "Odontopediatria"}</small></div></div>
         <nav class="side-nav">
           ${navigation}
+          <button class="nav-item logout-nav" id="logout" type="button" aria-label="Sair da conta" title="Sair da conta">${icon("log-out")}<span>Sair</span></button>
         </nav>
-        <div class="side-profile"><div class="avatar">${esc(getInitials(profileName))}</div><div class="profile-copy"><strong>${esc(profileName)}</strong><span>${superAdminMenu ? "Super Administrador" : secretaryMenu ? "Secretaria" : professorMenu ? "Professor(a)" : "Aluno(a)"}</span></div><button class="icon-btn" id="logout">${icon("log-out")}</button></div>
+        <div class="side-profile"><div class="avatar">${esc(getInitials(profileName))}</div><div class="profile-copy"><strong>${esc(profileName)}</strong><span>${superAdminMenu ? "Super Administrador" : secretaryMenu ? "Secretaria" : professorMenu ? "Professor(a)" : "Aluno(a)"}</span></div></div>
       </aside>
       <main class="main">
         <header class="topbar">

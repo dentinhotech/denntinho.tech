@@ -128,13 +128,14 @@ button { cursor: pointer; }
 .side-mark img { width: 34px; height: 34px; object-fit: contain; }
 .side-name { font-weight: 800; line-height: 1.05; font-size: 17px; }
 .side-name small { display: block; color: var(--blue); font-size: 11px; margin-top: 3px; letter-spacing: .4px; }
-.side-nav { padding: 18px 12px; flex: 1; }
+.side-nav { padding: 18px 12px; flex: 1; display: flex; flex-direction: column; }
 .nav-item {
   width: 100%; height: 48px; display: flex; align-items: center; gap: 12px; padding: 0 14px;
   border: 0; border-radius: 9px; background: transparent; color: #718096; font-weight: 700; text-align: left; margin-bottom: 4px;
 }
 .nav-item i { width: 19px; height: 19px; }
 .nav-item.active { background: var(--blue-soft); color: var(--blue); }
+.logout-nav { margin-top: auto; }
 .nav-section { padding: 14px 16px 7px; color: #a4afbd; font-size: 10px; font-weight: 800; letter-spacing: 1.2px; text-transform: uppercase; }
 .side-profile { margin: 12px; padding: 12px; display: flex; align-items: center; gap: 10px; border-top: 1px solid #edf1f6; }
 .avatar { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; background: #dceaff; color: var(--blue); font-weight: 800; }
@@ -314,7 +315,7 @@ textarea.form-control { min-height: 92px; resize: vertical; }
   .app-shell { grid-template-columns: 78px minmax(0,1fr); }
   .sidebar { width: 78px; }
   .side-brand { justify-content: center; padding: 0; }
-  .side-name, .nav-item span, .nav-section, .profile-copy, .side-profile .icon-btn { display: none; }
+  .side-name, .nav-item span, .nav-section, .profile-copy { display: none; }
   .side-nav { padding: 18px 11px; }
   .nav-item { justify-content: center; padding: 0; }
   .side-profile { justify-content: center; margin: 12px 5px; padding: 12px 0; }
@@ -339,7 +340,7 @@ textarea.form-control { min-height: 92px; resize: vertical; }
   .app-shell { display: block; }
   .sidebar { position: fixed; left: -280px; width: 248px; transition: .25s; box-shadow: var(--shadow); }
   .sidebar.open { left: 0; }
-  .sidebar.open .side-name, .sidebar.open .nav-item span, .sidebar.open .nav-section, .sidebar.open .profile-copy, .sidebar.open .side-profile .icon-btn { display: block; }
+  .sidebar.open .side-name, .sidebar.open .nav-item span, .sidebar.open .nav-section, .sidebar.open .profile-copy { display: block; }
   .sidebar.open .side-brand { justify-content: flex-start; padding: 0 24px; }
   .sidebar.open .nav-item { justify-content: flex-start; padding: 0 14px; }
   .sidebar.open .side-profile { justify-content: flex-start; margin: 12px; padding: 12px; }

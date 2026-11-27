@@ -60,11 +60,41 @@ link mais recente uma unica vez.
   ```
 
 - Alunos acessam e alteram apenas seus proprios prontuarios.
-- Professores podem consultar prontuarios e aprovar pela funcao protegida
-  `approve_patient_record`; a aprovacao atualiza o status e o historico.
+- Professores podem consultar prontuarios e aprovar com uma nota obrigatoria de
+  0 a 10 pela funcao protegida `approve_patient_record`, ou devolve-los para
+  edicao com justificativa obrigatoria pela funcao `return_patient_record`.
+- O aluno ve a justificativa, pode corrigir o prontuario devolvido e envia-lo
+  novamente para avaliacao. Nota, justificativa e identificacao do professor
+  ficam protegidas no banco e acompanham o PDF do prontuario.
+- Se o banco ja existir, execute novamente `supabase/schema.sql` no SQL Editor
+  para aplicar as novas colunas, status e funcoes de avaliacao.
 - Os arquivos ficam no bucket privado `radiografia`, com caminhos limitados
   ao usuario que fez o envio. Professores podem visualiza-los por links
   temporarios assinados.
+
+## Atualizacao em tempo real
+
+O app recebe atualizacoes de prontuarios pela assinatura Realtime do Supabase,
+respeitando as politicas RLS: alunos acompanham os proprios prontuarios e
+professores acompanham os prontuarios visiveis para eles. Como o schema pode ja
+ter sido executado antes, habilite a tabela na publicacao `supabase_realtime`
+executando este bloco uma vez no SQL Editor:
+
+```sql
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_publication_tables
+    where pubname = 'supabase_realtime'
+      and schemaname = 'public'
+      and tablename = 'patient_records'
+  ) then
+    alter publication supabase_realtime add table public.patient_records;
+  end if;
+end;
+$$;
+```
 
 ## Dados
 

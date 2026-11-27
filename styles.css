@@ -237,11 +237,21 @@ textarea.form-control { min-height: 92px; resize: vertical; }
 .check-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
 .check-item { min-height: 44px; display: flex; align-items: center; gap: 9px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 13px; }
 .check-item input { accent-color: var(--blue); }
-.form-footer { display: flex; justify-content: space-between; padding-top: 22px; margin-top: 22px; border-top: 1px solid #edf1f6; }
+.form-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding-top: 22px; margin-top: 22px; border-top: 1px solid #edf1f6; }
 
 .odonto-wrap { min-height: 390px; display: grid; grid-template-columns: 1fr 1fr; gap: 30px; align-items: center; }
 .tooth-set { display: grid; grid-template-columns: repeat(8, 1fr); gap: 7px; }
 .tooth-set.permanent { grid-template-columns: repeat(8, 1fr); }
+.tooth-quadrant { min-width: 0; }
+.tooth-quadrant .tooth-set { grid-template-columns: repeat(5, minmax(38px, 1fr)); }
+.quadrant-title { display: block; margin-bottom: 7px; color: #667892; font-size: 11px; font-weight: 800; text-align: center; }
+.odontogram-chart { min-width: 0; }
+.jaw-row { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+.jaw-label { margin: 0 0 8px; color: #315a7d; font-size: 12px; font-weight: 800; text-align: center; }
+.midline-label { position: relative; margin: 10px 0 16px; color: #94a5b7; font-size: 10px; text-align: center; }
+.midline-label::before, .midline-label::after { content: ""; position: absolute; top: 50%; width: calc(50% - 52px); border-top: 1px dashed #ccd7e4; }
+.midline-label::before { left: 0; }
+.midline-label::after { right: 0; }
 .tooth { aspect-ratio: 1; min-width: 38px; border: 1px solid #ccd9e8; border-radius: 8px; background: #fafeff; display: grid; place-items: center; color: #66809b; font-size: 10px; font-weight: 800; transition: .15s; }
 .tooth.selected { background: #fff0f0; border-color: #e48b91; color: #b84c54; }
 .tooth.cariado { background: #ffe8b9; border-color: #e5b45d; color: #96601d; }
@@ -276,6 +286,10 @@ textarea.form-control { min-height: 92px; resize: vertical; }
 .timeline-item span { color: var(--muted); font-size: 12px; }
 .approval-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .signature-box { height: 120px; border: 1px dashed #bdcada; border-radius: 9px; display: grid; place-items: center; color: #98a5b5; background: #fbfdff; }
+.review-feedback { margin-top: 18px; padding: 14px 16px; border: 1px solid #f1d8b8; border-radius: 9px; background: #fffaf3; color: #684c2d; }
+.review-feedback strong, .review-feedback span { display: block; font-size: 13px; }
+.review-feedback p { margin: 8px 0; white-space: pre-wrap; }
+.review-feedback span { color: #8a7355; font-size: 12px; }
 
 .toast { position: fixed; right: 24px; bottom: 24px; z-index: 100; background: #173e68; color: white; border-radius: 9px; padding: 13px 16px; box-shadow: var(--shadow); display: flex; align-items: center; gap: 9px; transform: translateY(100px); opacity: 0; transition: .25s; }
 .toast.show { transform: translateY(0); opacity: 1; }
@@ -341,6 +355,8 @@ textarea.form-control { min-height: 92px; resize: vertical; }
   .odontogram-panel { grid-template-columns: 1fr; }
   .odonto-wrap { grid-template-columns: 1fr; }
   .tooth-set { grid-template-columns: repeat(8, 1fr); gap: 4px; }
+  .tooth-quadrant .tooth-set { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .jaw-row { grid-template-columns: 1fr 1fr; gap: 8px; }
   .tooth { min-width: 0; }
   .image-types { grid-template-columns: 1fr; }
 }

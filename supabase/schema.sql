@@ -13,12 +13,48 @@ create table if not exists public.patient_records (
   owner_id uuid not null references auth.users (id) on delete cascade,
   name text not null default '',
   status text not null default 'Em análise'
-    check (status in ('Em análise', 'Em atendimento', 'Aguardando aprovação', 'Aprovado')),
+    check (status in ('Em análise', 'Em atendimento', 'Aguardando aprovação', 'Devolvido para edição', 'Aprovado')),
   last_visit text not null default '',
   data jsonb not null default '{}'::jsonb,
+  review_grade numeric,
+  review_comment text,
+  reviewed_by text,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.patient_records
+  add column if not exists review_grade numeric,
+  add column if not exists review_comment text,
+  add column if not exists reviewed_by text;
+
+do $$
+begin
+  alter table public.patient_records drop constraint if exists patient_records_status_check;
+  alter table public.patient_records add constraint patient_records_status_check
+    check (status in ('Em análise', 'Em atendimento', 'Aguardando aprovação', 'Devolvido para edição', 'Aprovado'));
+  alter table public.patient_records drop constraint if exists patient_records_review_grade_check;
+  alter table public.patient_records add constraint patient_records_review_grade_check
+    check (review_grade is null or review_grade between 0 and 10);
+  alter table public.patient_records drop constraint if exists patient_records_review_comment_check;
+  alter table public.patient_records add constraint patient_records_review_comment_check
+    check (review_comment is null or char_length(review_comment) <= 2000);
+end;
+$$;
+
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_publication_tables
+    where pubname = 'supabase_realtime'
+      and schemaname = 'public'
+      and tablename = 'patient_records'
+  ) then
+    alter publication supabase_realtime add table public.patient_records;
+  end if;
+end;
+$$;
 
 alter table public.profiles
   add column if not exists account_status text;
@@ -133,16 +169,62 @@ set search_path = public
 as $$
 declare
   is_professor boolean;
+  is_resubmission boolean := false;
 begin
   select public.current_user_is_professor() into is_professor;
 
   if auth.uid() is not null and coalesce(is_professor, false) = false then
-    if new.status = 'Aprovado'
-      or coalesce(new.data -> 'status', 'null'::jsonb) = '"Aprovado"'::jsonb
-      or coalesce(new.data -> 'approval' ->> 'status', '') = 'Aprovado'
-      or nullif(trim(coalesce(new.data -> 'approval' ->> 'professor', '')), '') is not null
-    then
-      raise exception 'Apenas professores podem aprovar prontuarios.';
+    if tg_op = 'INSERT' then
+      if new.status in ('Aprovado', 'Devolvido para edição')
+        or new.data ->> 'status' in ('Aprovado', 'Devolvido para edição')
+        or new.data #>> '{approval,status}' in ('Aprovado', 'Devolvido para edição')
+        or nullif(trim(coalesce(new.data #>> '{approval,professor}', '')), '') is not null
+        or new.review_grade is not null
+        or nullif(trim(coalesce(new.review_comment, '')), '') is not null
+        or nullif(trim(coalesce(new.reviewed_by, '')), '') is not null
+      then
+        raise exception 'Apenas professores podem avaliar ou devolver prontuarios.';
+      end if;
+    else
+      is_resubmission := old.status = 'Devolvido para edição'
+        and new.status = 'Aguardando aprovação';
+
+      if is_resubmission then
+        new.review_grade := null;
+        new.review_comment := null;
+        new.reviewed_by := null;
+      end if;
+
+      if (
+        not is_resubmission
+        and (
+          new.review_grade is distinct from old.review_grade
+          or new.review_comment is distinct from old.review_comment
+          or new.reviewed_by is distinct from old.reviewed_by
+          or nullif(trim(coalesce(new.data #>> '{approval,professor}', '')), '')
+            is distinct from nullif(trim(coalesce(old.data #>> '{approval,professor}', '')), '')
+        )
+      ) or (
+        is_resubmission
+        and nullif(trim(coalesce(new.data #>> '{approval,professor}', '')), '') is not null
+      )
+      then
+        raise exception 'Apenas professores podem alterar os dados da avaliacao.';
+      end if;
+
+      if (new.status in ('Aprovado', 'Devolvido para edição') and new.status is distinct from old.status)
+        or (old.status = 'Aprovado' and new.status is distinct from old.status)
+        or (
+          new.data ->> 'status' in ('Aprovado', 'Devolvido para edição')
+          and new.data ->> 'status' is distinct from old.data ->> 'status'
+        )
+        or (
+          new.data #>> '{approval,status}' in ('Aprovado', 'Devolvido para edição')
+          and new.data #>> '{approval,status}' is distinct from old.data #>> '{approval,status}'
+        )
+      then
+        raise exception 'Apenas professores podem aprovar ou devolver prontuarios.';
+      end if;
     end if;
   end if;
   return new;
@@ -233,9 +315,11 @@ create policy "Students delete own patient records"
   on public.patient_records for delete to authenticated
   using (owner_id = auth.uid() and not public.current_user_is_professor());
 
+drop function if exists public.approve_patient_record(uuid, text);
 create or replace function public.approve_patient_record(
   record_id uuid,
-  professor_name text
+  professor_name text,
+  student_grade numeric
 )
 returns void
 language plpgsql
@@ -247,6 +331,10 @@ declare
 begin
   if auth.uid() is null or not public.current_user_is_professor() then
     raise exception 'Apenas professores podem aprovar prontuarios.';
+  end if;
+
+  if student_grade is null or student_grade < 0 or student_grade > 10 then
+    raise exception 'A nota deve estar entre 0 e 10.';
   end if;
 
   select nullif(trim(full_name), '')
@@ -265,6 +353,9 @@ begin
   update public.patient_records
   set
     status = 'Aprovado',
+    review_grade = student_grade,
+    review_comment = null,
+    reviewed_by = professor_full_name,
     data = jsonb_set(
       jsonb_set(
         coalesce(data, '{}'::jsonb) || jsonb_build_object('status', 'Aprovado'),
@@ -282,7 +373,78 @@ begin
           jsonb_build_object(
             'date', to_char(current_date, 'DD/MM/YYYY'),
             'title', 'Prontuário aprovado',
-            'description', 'Assinado e aprovado por ' || professor_full_name
+            'description', 'Assinado e aprovado por ' || professor_full_name ||
+              '. Nota do aluno: ' || student_grade::text
+          )
+        ),
+      true
+    )
+  where id = record_id
+    and (
+      status = 'Aguardando aprovação'
+      or data #>> '{approval,status}' = 'Solicitação enviada'
+    );
+
+  if not found then
+    raise exception 'Prontuário não encontrado ou não está aguardando aprovação.';
+  end if;
+end;
+$$;
+
+create or replace function public.return_patient_record(
+  record_id uuid,
+  return_reason text
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  professor_full_name text;
+  reason text := trim(coalesce(return_reason, ''));
+begin
+  if auth.uid() is null or not public.current_user_is_professor() then
+    raise exception 'Apenas professores podem devolver prontuarios.';
+  end if;
+
+  if reason = '' or char_length(reason) > 2000 then
+    raise exception 'Informe uma justificativa de ate 2000 caracteres.';
+  end if;
+
+  select nullif(trim(full_name), '')
+  into professor_full_name
+  from public.profiles
+  where id = auth.uid();
+
+  if professor_full_name is null then
+    professor_full_name := 'Professor';
+  end if;
+
+  update public.patient_records
+  set
+    status = 'Devolvido para edição',
+    review_grade = null,
+    review_comment = reason,
+    reviewed_by = professor_full_name,
+    data = jsonb_set(
+      jsonb_set(
+        coalesce(data, '{}'::jsonb) || jsonb_build_object('status', 'Devolvido para edição'),
+        '{approval}',
+        coalesce(data -> 'approval', '{}'::jsonb) ||
+          jsonb_build_object(
+            'status', 'Devolvido para edição',
+            'professor', professor_full_name
+          ),
+        true
+      ),
+      '{history}',
+      coalesce(data -> 'history', '[]'::jsonb) ||
+        jsonb_build_array(
+          jsonb_build_object(
+            'date', to_char(current_date, 'DD/MM/YYYY'),
+            'title', 'Prontuário devolvido para edição',
+            'description', reason || ' — Professor: ' || professor_full_name
           )
         ),
       true
@@ -301,8 +463,10 @@ $$;
 
 revoke all on function public.current_user_is_professor() from public;
 grant execute on function public.current_user_is_professor() to authenticated;
-revoke all on function public.approve_patient_record(uuid, text) from public;
-grant execute on function public.approve_patient_record(uuid, text) to authenticated;
+revoke all on function public.approve_patient_record(uuid, text, numeric) from public;
+grant execute on function public.approve_patient_record(uuid, text, numeric) to authenticated;
+revoke all on function public.return_patient_record(uuid, text) from public;
+grant execute on function public.return_patient_record(uuid, text) to authenticated;
 
 create or replace function public.review_user_account(
   account_id uuid,

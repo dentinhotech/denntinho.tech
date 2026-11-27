@@ -66,11 +66,15 @@ function normalizePatient(row) {
     approval: { ...fallback.approval, ...(stored.approval || {}) },
     history: Array.isArray(stored.history) ? stored.history : [],
     last: row.last_visit || stored.last || fallback.last,
+    reviewGrade: row.review_grade === null || row.review_grade === undefined ? null : Number(row.review_grade),
+    reviewComment: row.review_comment || "",
+    reviewedBy: row.reviewed_by || "",
     status
   };
 }
 
 let patients = [];
+let patientRecordsChannel = null;
 
 async function loadPatients() {
   if (!supabaseClient || !currentUserId) {
@@ -79,7 +83,7 @@ async function loadPatients() {
 
   const { data, error } = await supabaseClient
     .from("patient_records")
-    .select("id, owner_id, name, status, last_visit, data")
+    .select("id, owner_id, name, status, last_visit, data, review_grade, review_comment, reviewed_by")
     .order("updated_at", { ascending: false });
 
   if (error) {
@@ -91,6 +95,115 @@ async function loadPatients() {
     currentPatientId = patients[0].id;
   }
   return { ok: true };
+}
+
+function handlePatientRecordChange(payload) {
+  const eventType = payload.eventType;
+  const row = eventType === "DELETE" ? payload.old : payload.new;
+  if (!row?.id) return;
+  if (currentRole === "Aluno" && eventType !== "DELETE" && row.owner_id !== currentUserId) return;
+
+  const patientIndex = patients.findIndex(patient => patient.id === row.id);
+  const previousPatient = patientIndex >= 0 ? patients[patientIndex] : null;
+  if (eventType === "DELETE") {
+    if (patientIndex >= 0) patients.splice(patientIndex, 1);
+    if (currentPatientId === row.id) {
+      currentPatientId = patients[0]?.id || null;
+      currentView = "dashboard";
+    }
+  } else {
+    let updatedPatient = normalizePatient(row);
+    if (
+      currentRole === "Aluno" &&
+      currentPatientId === updatedPatient.id &&
+      previousPatient &&
+      previousPatient.status !== updatedPatient.status
+    ) {
+      updatedPatient = {
+        ...updatedPatient,
+        identification: previousPatient.identification,
+        medical: previousPatient.medical,
+        dental: previousPatient.dental,
+        habits: previousPatient.habits,
+        exam: previousPatient.exam,
+        odontogram: previousPatient.odontogram,
+        images: previousPatient.images,
+        procedures: previousPatient.procedures,
+        approval: {
+          ...updatedPatient.approval,
+          consent: previousPatient.approval.consent,
+          student: previousPatient.approval.student
+        }
+      };
+    }
+
+    if (patientIndex >= 0) {
+      patients[patientIndex] = updatedPatient;
+    } else {
+      patients.unshift(updatedPatient);
+    }
+  }
+
+  const shouldRender = [
+    "dashboard",
+    "historico",
+    "professor-aprovacao",
+    "pdf"
+  ].includes(currentView) || currentPatientId === row.id;
+  if (!shouldRender) return;
+
+  const reviewDraft = currentRole === "Professor" && currentView === "professor-aprovacao"
+    ? {
+        grade: document.getElementById("studentGrade")?.value || "",
+        reason: document.getElementById("returnReason")?.value || ""
+      }
+    : null;
+
+  render();
+
+  if (reviewDraft) {
+    const gradeInput = document.getElementById("studentGrade");
+    const reasonInput = document.getElementById("returnReason");
+    if (gradeInput) gradeInput.value = reviewDraft.grade;
+    if (reasonInput) reasonInput.value = reviewDraft.reason;
+  }
+}
+
+async function stopPatientRealtimeUpdates() {
+  if (!supabaseClient || !patientRecordsChannel) return;
+
+  const channel = patientRecordsChannel;
+  patientRecordsChannel = null;
+  const status = await supabaseClient.removeChannel(channel);
+  if (status !== "ok") {
+    console.error(`Não foi possível encerrar o canal Realtime: ${status}`);
+  }
+}
+
+async function startPatientRealtimeUpdates() {
+  await stopPatientRealtimeUpdates();
+  if (!supabaseClient || !currentUserId || currentRole === "Secretario") return;
+
+  const channel = supabaseClient.channel(`patient-records-${currentUserId}`);
+  const config = {
+    schema: "public",
+    table: "patient_records"
+  };
+  if (currentRole === "Aluno") {
+    config.filter = `owner_id=eq.${currentUserId}`;
+    channel
+      .on("postgres_changes", { ...config, event: "INSERT" }, handlePatientRecordChange)
+      .on("postgres_changes", { ...config, event: "UPDATE" }, handlePatientRecordChange);
+  } else {
+    channel.on("postgres_changes", { ...config, event: "*" }, handlePatientRecordChange);
+  }
+
+  patientRecordsChannel = channel.subscribe((status, error) => {
+    if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+      console.error("Falha na assinatura Realtime de prontuários:", error || status);
+      showToast("Atualizações em tempo real indisponíveis. Verifique a publicação Realtime do Supabase.");
+    }
+  });
 }
 
 async function loadPendingAccounts() {
@@ -122,20 +235,34 @@ async function savePatients(patient = getCurrentPatient()) {
     return false;
   }
 
-  const { error } = await supabaseClient.from("patient_records").upsert({
+  const patientData = { ...patient };
+  delete patientData.reviewGrade;
+  delete patientData.reviewComment;
+  delete patientData.reviewedBy;
+
+  const record = {
     id: patient.id,
     owner_id: currentUserId,
     name: patient.identification?.name || "",
     status: patient.status || "Em análise",
     last_visit: patient.last || "",
-    data: patient
-  }, { onConflict: "id" });
+    data: patientData
+  };
+  const query = supabaseClient.from("patient_records");
+  const result = patient.ownerId === currentUserId
+    ? await query.update(record).eq("id", patient.id).eq("owner_id", currentUserId).select("id").maybeSingle()
+    : await query.insert(record).select("id").single();
 
-  if (error) {
-    showToast(`Erro ao salvar prontuário: ${error.message}`);
+  if (result.error) {
+    showToast(`Erro ao salvar prontuário: ${result.error.message}`);
+    return false;
+  }
+  if (!result.data) {
+    showToast("Não foi possível salvar: prontuário não encontrado ou sem permissão.");
     return false;
   }
 
+  patient.ownerId = currentUserId;
   return true;
 }
 
@@ -258,6 +385,10 @@ async function activateSession(user, expectedRole, requestedName = "") {
   }
 
   render();
+  startPatientRealtimeUpdates().catch(error => {
+    console.error("Não foi possível iniciar as atualizações em tempo real:", error);
+    showToast("Não foi possível iniciar as atualizações em tempo real.");
+  });
   return true;
 }
 
@@ -425,13 +556,17 @@ function shell(content) {
 
 function heading(title) {
   const patient = getCurrentPatient();
-  return `<div class="page-heading"><div><div class="breadcrumb">Prontuários / <span>${title}</span></div><h1>${title}</h1><p>Paciente: ${esc(patient.identification.name || "Novo paciente")}</p></div><button class="btn btn-outline" id="saveBtn">${icon("save")} Salvar</button></div>`;
+  const returnFeedback = currentRole === "Aluno" && patient.status === "Devolvido para edição"
+    ? `<div class="review-feedback"><strong>Prontuário devolvido para edição por ${esc(patient.reviewedBy || "Professor")}</strong><p>${esc(patient.reviewComment)}</p><span>Corrija o prontuário e envie novamente para avaliação.</span></div>`
+    : "";
+  return `<div class="page-heading"><div><div class="breadcrumb">Prontuários / <span>${title}</span></div><h1>${title}</h1><p>Paciente: ${esc(patient.identification.name || "Novo paciente")}</p></div><button class="btn btn-outline" id="saveBtn">${icon("save")} Salvar</button></div>${returnFeedback}`;
 }
 
 function dashboardView() {
   if (currentRole === "Professor") return professorDashboardView();
   const approved = patients.filter(p => p.status === "Aprovado").length;
-  const waiting = patients.filter(p => p.status !== "Aprovado").length;
+  const waiting = patients.filter(p => p.status === "Aguardando aprovação").length;
+  const returned = patients.filter(p => p.status === "Devolvido para edição").length;
   const rows = patients.map(p => `
     <tr>
       <td><div class="patient-name"><div class="patient-avatar">${esc((p.identification.name || "NP").split(" ").map(n => n[0]).join("").slice(0,2))}</div>${esc(p.identification.name || "Novo paciente")}</div></td>
@@ -445,6 +580,7 @@ function dashboardView() {
       <article class="stat-card"><div class="stat-icon">${icon("users")}</div><div><strong>${patients.length}</strong><span>Pacientes cadastrados</span></div></article>
       <article class="stat-card"><div class="stat-icon green">${icon("circle-check")}</div><div><strong>${approved}</strong><span>Prontuários aprovados</span></div></article>
       <article class="stat-card"><div class="stat-icon orange">${icon("clock-3")}</div><div><strong>${waiting}</strong><span>Aguardando aprovação</span></div></article>
+      <article class="stat-card"><div class="stat-icon orange">${icon("rotate-ccw")}</div><div><strong>${returned}</strong><span>Devolvidos para edição</span></div></article>
     </section>
     <section class="quick-actions">
       <button class="action-card primary" id="newPatient"><div class="action-icon">${icon("user-plus")}</div><div><strong>Cadastrar novo paciente</strong><span>Iniciar novo prontuário</span></div></button>
@@ -508,11 +644,17 @@ function professorApprovalView() {
       <div class="form-grid">
         <div class="field"><label>Responsável</label><input class="form-control" value="${esc(selected.identification.responsible)}" readonly></div>
         <div class="field"><label>Aluno responsável</label><input class="form-control" value="${esc(selected.approval.student)}" readonly></div>
-        <div class="field wide"><label>Nome da assinatura do professor *</label><input class="form-control" id="professorSignature" value="${esc(selected.approval.professor || currentUserName)}"></div>
+        ${selected.status === "Aprovado" ? `
+          <div class="field"><label>Assinatura do professor</label><input class="form-control" value="${esc(selected.reviewedBy || selected.approval.professor)}" readonly></div>
+          <div class="field"><label>Nota do aluno</label><input class="form-control" value="${selected.reviewGrade === null ? "Sem nota registrada" : `${esc(selected.reviewGrade)} / 10`}" readonly></div>
+          ${selected.reviewComment ? `<div class="field wide"><label>Justificativa registrada</label><textarea class="form-control" readonly>${esc(selected.reviewComment)}</textarea></div>` : ""}` : `
+          <div class="field"><label>Assinatura do professor *</label><input class="form-control" id="professorSignature" value="${esc(currentUserName)}"></div>
+          <div class="field"><label>Nota do aluno (0 a 10) *</label><input class="form-control" id="studentGrade" type="number" min="0" max="10" step="0.1" required></div>
+          <div class="field wide"><label>Justificativa para devolução</label><textarea class="form-control" id="returnReason" maxlength="2000" placeholder="Obrigatória apenas ao devolver para edição"></textarea></div>`}
       </div>
       ${selected.status === "Aprovado" ? `
         <div class="form-footer"><button class="btn btn-outline" data-view="professor-aprovacao">${icon("arrow-left")} Voltar</button><button class="btn btn-secondary" data-view="pdf">${icon("file-text")} Visualizar prontuário</button></div>` : `
-        <div class="form-footer"><button class="btn btn-outline" data-view="professor-aprovacao">${icon("arrow-left")} Voltar</button><button class="btn btn-secondary" data-view="pdf">${icon("file-text")} Visualizar prontuário</button><button class="btn btn-primary" id="approvePatient">${icon("badge-check")} Assinar e aprovar</button></div>`}
+        <div class="form-footer"><button class="btn btn-outline" data-view="professor-aprovacao">${icon("arrow-left")} Voltar</button><button class="btn btn-secondary" data-view="pdf">${icon("file-text")} Visualizar prontuário</button><button class="btn btn-secondary" id="returnPatient">${icon("rotate-ccw")} Devolver para edição</button><button class="btn btn-primary" id="approvePatient">${icon("badge-check")} Assinar e aprovar</button></div>`}
     </section>` : "";
 
   return `
@@ -645,17 +787,35 @@ function examView() {
 
 function odontogramView() {
   const data = getCurrentPatient().odontogram;
-  const allTeeth = ["18","17","16","15","14","13","12","11","21","22","23","24","25","26","27","28","48","47","46","45","44","43","42","41","31","32","33","34","35","36","37","38","55","54","53","52","51","61","62","63","64","65","85","84","83","82","81","71","72","73","74","75"];
   const tooth = n => {
     const status = data[n];
     const klass = status === "Cariado" ? "cariado" : status === "Restaurado" ? "restaurado" : status === "Ausente" ? "ausente" : "";
     return `<button class="tooth ${klass}" data-tooth="${n}">${n}</button>`;
   };
+  const quadrant = (title, teeth) => `
+    <div class="tooth-quadrant">
+      <span class="quadrant-title">${title}</span>
+      <div class="tooth-set">${teeth.map(tooth).join("")}</div>
+    </div>`;
   return `${heading("Odontograma")}<div class="wizard-layout">${stepList("odontograma")}<section class="card form-card">
     <div class="form-card-header"><h2>Mapeamento dental</h2><span class="status pending">Em edição</span></div>
     <div class="dental-statuses">${["Hígido","Cariado","Restaurado","Ausente"].map(s => `<button class="status-chip ${dentalStatus === s ? "active" : ""}" data-status="${s}">${s}</button>`).join("")}</div>
-    <div class="odontogram-panel"><div><div class="tooth-set permanent">${allTeeth.slice(0,16).map(tooth).join("")}</div><div style="height:12px"></div><div class="tooth-set permanent">${allTeeth.slice(16,32).map(tooth).join("")}</div><div style="height:18px"></div><div class="tooth-set">${allTeeth.slice(32,42).map(tooth).join("")}</div><div style="height:8px"></div><div class="tooth-set">${allTeeth.slice(42).map(tooth).join("")}</div></div>
-    <aside class="legend"><strong>Legenda</strong><div class="legend-item"><span class="legend-dot"></span> Hígido</div><div class="legend-item"><span class="legend-dot cariado"></span> Cariado</div><div class="legend-item"><span class="legend-dot restaurado"></span> Restaurado</div><div class="legend-item"><span class="legend-dot ausente"></span> Ausente</div></aside></div>
+    <div class="odontogram-panel">
+      <div class="odontogram-chart">
+        <div class="jaw-label">Maxilar superior</div>
+        <div class="jaw-row">
+          ${quadrant("Superior direito", ["55", "54", "53", "52", "51"])}
+          ${quadrant("Superior esquerdo", ["61", "62", "63", "64", "65"])}
+        </div>
+        <div class="midline-label">Linha média</div>
+        <div class="jaw-label">Mandíbula inferior</div>
+        <div class="jaw-row">
+          ${quadrant("Inferior esquerdo", ["71", "72", "73", "74", "75"])}
+          ${quadrant("Inferior direito", ["85", "84", "83", "82", "81"])}
+        </div>
+      </div>
+      <aside class="legend"><strong>Legenda</strong><div class="legend-item"><span class="legend-dot"></span> Hígido</div><div class="legend-item"><span class="legend-dot cariado"></span> Cariado</div><div class="legend-item"><span class="legend-dot restaurado"></span> Restaurado</div><div class="legend-item"><span class="legend-dot ausente"></span> Ausente</div></aside>
+    </div>
     <div class="form-footer"><button class="btn btn-outline" data-view="exame">${icon("arrow-left")} Voltar</button><button class="btn btn-primary" data-next="imagens">Continuar ${icon("arrow-right")}</button></div>
   </section></div>`;
 }
@@ -689,15 +849,18 @@ function planView() {
 }
 
 function approvalView() {
-  const data = getCurrentPatient().approval;
+  const patient = getCurrentPatient();
+  const data = patient.approval;
   if (currentRole === "Aluno" && currentUserName) data.student = currentUserName;
+  const canRequestApproval = !["Aguardando aprovação", "Aprovado"].includes(patient.status);
   return `${heading("Aprovação")}<div class="wizard-layout">${stepList("aprovacao")}<section class="card form-card">
     <div class="form-card-header"><h2>Identificação do aluno</h2><span class="status ${data.status === "Aprovado" ? "complete" : "pending"}">${esc(data.status)}</span></div>
     <label class="field-label">Assinatura do aluno</label>
     <div class="signature-box">${icon("pen-line")} Assinatura digital registrada</div>
     <div class="field" style="margin-top:12px"><input class="form-control" data-field="approval.student" value="${esc(data.student)}"></div>
+    ${patient.status === "Aprovado" && patient.reviewGrade !== null ? `<div class="review-feedback"><strong>Nota do professor: ${esc(patient.reviewGrade)} / 10</strong><span>Aprovado por ${esc(patient.reviewedBy || data.professor || "Professor")}</span></div>` : ""}
     <div class="field" style="margin-top:18px"><label><input type="checkbox" id="consentCheck" ${data.consent ? "checked" : ""}> Confirmo que obtive o consentimento do responsável e que os dados serão tratados conforme a LGPD.</label></div>
-    <div class="form-footer"><button class="btn btn-outline" data-view="plano">${icon("arrow-left")} Voltar</button><button class="btn btn-primary" id="requestApproval">${icon("badge-check")} Solicitar aprovação</button></div>
+    <div class="form-footer"><button class="btn btn-outline" data-view="plano">${icon("arrow-left")} Voltar</button>${canRequestApproval ? `<button class="btn btn-primary" id="requestApproval">${icon("badge-check")} ${patient.status === "Devolvido para edição" ? "Reenviar para avaliação" : "Solicitar aprovação"}</button>` : ""}
   </section></div>`;
 }
 
@@ -803,7 +966,9 @@ function pdfView() {
         field("Consentimento do responsável", approval.consent ? "Confirmado" : "Não confirmado"),
         field("Status de aprovação", approval.status),
         field("Aluno responsável", approval.student),
-        field("Professor responsável", approval.professor)
+        field("Professor responsável", patient.reviewedBy || approval.professor),
+        field("Nota do aluno", patient.reviewGrade === null ? "" : `${patient.reviewGrade} / 10`),
+        field("Justificativa da devolução", patient.reviewComment)
       ])}
       <section class="pdf-section"><h3>Histórico do prontuário</h3>${historyRows
         ? `<ul>${historyRows}</ul>`
@@ -1181,17 +1346,26 @@ function bindEvents() {
     const previous = {
       status: patient.status,
       approval: { ...patient.approval },
-      history: [...patient.history]
+      history: [...patient.history],
+      reviewGrade: patient.reviewGrade,
+      reviewComment: patient.reviewComment,
+      reviewedBy: patient.reviewedBy
     };
     patient.status = "Aguardando aprovação";
     patient.approval.status = "Solicitação enviada";
     patient.approval.professor = "";
     patient.approval.student = currentUserName || patient.approval.student;
+    patient.reviewGrade = null;
+    patient.reviewComment = "";
+    patient.reviewedBy = "";
     patient.history.unshift({ date: new Date().toLocaleDateString("pt-BR"), title: "Solicitação de aprovação", description: "Aguardando aprovação do professor" });
     if (!(await savePatients(patient))) {
       patient.status = previous.status;
       patient.approval = previous.approval;
       patient.history = previous.history;
+      patient.reviewGrade = previous.reviewGrade;
+      patient.reviewComment = previous.reviewComment;
+      patient.reviewedBy = previous.reviewedBy;
       return;
     }
     showToast("Solicitação enviada ao professor");
@@ -1202,23 +1376,59 @@ function bindEvents() {
     const patient = getCurrentPatient();
     const signature = document.getElementById("professorSignature");
     const professor = signature?.value.trim();
+    const gradeInput = document.getElementById("studentGrade");
+    const grade = gradeInput?.value.trim();
     if (!professor) {
       showToast("Informe o nome da assinatura do professor");
       return;
     }
+    if (!grade || !Number.isFinite(Number(grade)) || Number(grade) < 0 || Number(grade) > 10) {
+      showToast("Informe uma nota válida entre 0 e 10");
+      return;
+    }
     const { error } = await supabaseClient.rpc("approve_patient_record", {
       record_id: patient.id,
-      professor_name: professor
+      professor_name: professor,
+      student_grade: Number(grade)
     });
     if (error) {
       showToast(`Erro ao aprovar prontuário: ${error.message}`);
       return;
     }
-    patient.status = "Aprovado";
-    patient.approval.status = "Aprovado";
-    patient.approval.professor = professor;
-    patient.history.unshift({ date: new Date().toLocaleDateString("pt-BR"), title: "Prontuário aprovado", description: `Assinado e aprovado por ${professor}` });
+    const result = await loadPatients();
+    if (!result.ok) {
+      showToast(`Prontuário aprovado, mas não foi possível atualizar a tela: ${result.error}`);
+      return;
+    }
     showToast("Prontuário aprovado pelo professor");
+    render();
+  });
+
+  document.getElementById("returnPatient")?.addEventListener("click", async () => {
+    const patient = getCurrentPatient();
+    const reason = document.getElementById("returnReason")?.value.trim() || "";
+    if (!reason) {
+      showToast("Informe a justificativa para devolver o prontuário");
+      return;
+    }
+    if (reason.length > 2000) {
+      showToast("A justificativa deve ter no máximo 2000 caracteres");
+      return;
+    }
+    const { error } = await supabaseClient.rpc("return_patient_record", {
+      record_id: patient.id,
+      return_reason: reason
+    });
+    if (error) {
+      showToast(`Erro ao devolver prontuário: ${error.message}`);
+      return;
+    }
+    const result = await loadPatients();
+    if (!result.ok) {
+      showToast(`Prontuário devolvido, mas não foi possível atualizar a tela: ${result.error}`);
+      return;
+    }
+    showToast("Prontuário devolvido ao aluno para edição");
     render();
   });
 
@@ -1283,6 +1493,9 @@ async function initializeApp() {
 
   supabaseClient.auth.onAuthStateChange(event => {
     if (event === "SIGNED_OUT") {
+      stopPatientRealtimeUpdates().catch(error => {
+        console.error("Não foi possível encerrar as atualizações em tempo real:", error);
+      });
       currentUserId = null;
       currentUserName = "";
       currentRole = "Aluno";

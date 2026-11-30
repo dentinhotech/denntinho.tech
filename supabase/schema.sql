@@ -201,6 +201,30 @@ as $$
   limit 1;
 $$;
 
+create schema if not exists private;
+revoke all on schema private from public, anon, authenticated;
+grant usage on schema private to authenticated;
+
+create or replace function private.current_user_can_access_patient_owner(owner_user_id text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1
+    from public.profiles as professor
+    join public.profiles as owner_profile
+      on owner_profile.school_id = professor.school_id
+    where professor.id = auth.uid()
+      and professor.role = 'Professor'
+      and professor.account_status = 'Aprovado'
+      and professor.school_id is not null
+      and owner_profile.id::text = owner_user_id
+  );
+$$;
+
 create or replace function public.touch_updated_at()
 returns trigger
 language plpgsql
@@ -431,7 +455,10 @@ create policy "Public can read active schools"
 drop policy if exists "Owners and professors read patient records" on public.patient_records;
 create policy "Owners and professors read patient records"
   on public.patient_records for select to authenticated
-  using (owner_id = auth.uid() or public.current_user_is_professor());
+  using (
+    owner_id = auth.uid()
+    or private.current_user_can_access_patient_owner(owner_id::text)
+  );
 
 drop policy if exists "Students create own patient records" on public.patient_records;
 create policy "Students create own patient records"
@@ -514,6 +541,7 @@ begin
       true
     )
   where id = record_id
+    and private.current_user_can_access_patient_owner(owner_id::text)
     and (
       status = 'Aguardando aprovação'
       or data #>> '{approval,status}' = 'Solicitação enviada'
@@ -584,6 +612,7 @@ begin
       true
     )
   where id = record_id
+    and private.current_user_can_access_patient_owner(owner_id::text)
     and (
       status = 'Aguardando aprovação'
       or data #>> '{approval,status}' = 'Solicitação enviada'
@@ -661,6 +690,8 @@ revoke all on function public.current_user_is_super_admin() from public;
 grant execute on function public.current_user_is_super_admin() to authenticated;
 revoke all on function public.current_user_school_id() from public;
 grant execute on function public.current_user_school_id() to authenticated;
+revoke all on function private.current_user_can_access_patient_owner(text) from public, anon;
+grant execute on function private.current_user_can_access_patient_owner(text) to authenticated;
 revoke all on function public.review_user_account(uuid, text, boolean) from public;
 grant execute on function public.review_user_account(uuid, text, boolean) to authenticated;
 
@@ -735,7 +766,7 @@ create policy "Owners and professors read patient images"
   using (
     bucket_id = 'radiografia'
     and (
-      public.current_user_is_professor()
+      private.current_user_can_access_patient_owner((storage.foldername(name))[1])
       or (storage.foldername(name))[1] = auth.uid()::text
     )
   );

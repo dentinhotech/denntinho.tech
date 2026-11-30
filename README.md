@@ -15,10 +15,9 @@ original em `dentinho_tech` e o backend XAMPP nao foram alterados.
 4. Nunca coloque uma chave `service_role` ou outra chave secreta no navegador.
    O app usa somente a chave publica e depende das politicas RLS do schema.
 5. Em **Authentication > URL Configuration**, configure o Site URL e as URLs de
-   redirecionamento para o endereco local/de producao, incluindo `index.html` e
-   `secretaria.html` (ou uma regra que aceite ambos).
+   redirecionamento para o endereco local/de producao, incluindo `index.html`.
 6. Sirva esta pasta por HTTP ou HTTPS (por exemplo, com a extensao Live Server do
-   VS Code). Nao abra `index.html` nem `secretaria.html` diretamente como arquivo.
+   VS Code). Nao abra `index.html` diretamente como arquivo.
 
 Sem URL e chave publica validas, a tela de login informa que o Supabase precisa
 ser configurado. As contas novas podem precisar confirmar o e-mail, conforme a
@@ -33,9 +32,6 @@ link mais recente uma unica vez.
 - A escolha do perfil no cadastro so permite solicitar **Aluno** ou
   **Professor**. O banco valida esses dois papeis e a escola ativa; nao e
   possivel criar uma conta de secretaria ou Super Admin pelo cadastro publico.
-- A secretaria acessa `secretaria.html` com uma conta aprovada e associada a uma
-  escola. Ela pode aprovar ou rejeitar somente alunos e professores pendentes
-  da propria escola.
 - O Super Admin acessa o app principal por `index.html`. No painel pode consultar
   todos os perfis, associar usuarios a escolas, promover contas existentes a
   secretaria/diretor ou Super Admin, alterar status, excluir contas e
@@ -65,17 +61,23 @@ link mais recente uma unica vez.
   Super Admin. Isso e necessario para que secretarias possam aprovar cadastros.
 - As permissoes sao aplicadas no Postgres por RLS e funcoes protegidas; esconder
   botoes na interface nao substitui essas regras.
+- Mantenha o schema `private` fora dos schemas expostos pela API do Supabase;
+  ele contem funcoes internas usadas pelas politicas RLS.
 
 - Alunos acessam e alteram apenas seus proprios prontuarios.
-- Professores podem consultar prontuarios e aprovar com uma nota obrigatoria de
+- Professores so podem consultar prontuarios e imagens de alunos associados a
+  mesma escola do professor. Associar perfis sem escola a escola correta pelo
+  Super Admin; esses registros nao ficam visiveis aos professores ate isso ser
+  feito.
+- Professores podem aprovar prontuarios da propria escola com uma nota obrigatoria de
   0 a 10 pela funcao protegida `approve_patient_record`, ou devolve-los para
   edicao com justificativa obrigatoria pela funcao `return_patient_record`.
 - O aluno ve a justificativa, pode corrigir o prontuario devolvido e envia-lo
   novamente para avaliacao. Nota, justificativa e identificacao do professor
   ficam protegidas no banco e acompanham o PDF do prontuario.
 - Se o banco ja existir, execute novamente `supabase/schema.sql` no SQL Editor
-  para aplicar as novas colunas, status e funcoes de avaliacao e exclusao de
-  contas.
+  para aplicar as politicas de isolamento por escola, as funcoes de avaliacao e
+  exclusao de contas e as demais atualizacoes de schema.
 - Os arquivos ficam no bucket privado `radiografia`, com caminhos limitados
   ao usuario que fez o envio. Professores podem visualiza-los por links
   temporarios assinados.

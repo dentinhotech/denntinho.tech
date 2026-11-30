@@ -1,14 +1,11 @@
 const app = document.getElementById("app");
 const supabaseClient = window.dentinhoSupabaseClient;
-const isSecretaryPortal = window.DENTINHO_SECRETARIA_PORTAL === true;
-
 let currentView = "login";
 let currentPatientId = null;
 let dentalStatus = "Cariado";
 let currentRole = "Aluno";
 let currentUserId = null;
 let currentUserName = "";
-let pendingAccounts = [];
 let signupSchools = [];
 let adminProfiles = [];
 let adminSchools = [];
@@ -209,24 +206,6 @@ async function startPatientRealtimeUpdates() {
   });
 }
 
-async function loadPendingAccounts() {
-  if (!supabaseClient || currentRole !== "Secretario") {
-    return { ok: true };
-  }
-
-  const { data, error } = await supabaseClient
-    .from("profiles")
-    .select("id, full_name, role, account_status, created_at, school_id")
-    .order("created_at", { ascending: false });
-
-  if (error) {
-    return { ok: false, error: error.message };
-  }
-
-  pendingAccounts = (data || []).filter(profile => profile.account_status === "Pendente");
-  return { ok: true };
-}
-
 async function loadSignupSchools() {
   const schoolSelect = document.getElementById("signupSchool");
   if (!schoolSelect || !supabaseClient) return;
@@ -390,19 +369,7 @@ async function activateSession(user, expectedRole, requestedName = "") {
     return false;
   }
 
-  if (isSecretaryPortal && profile.role !== "Secretario") {
-    await supabaseClient.auth.signOut();
-    showToast("Este portal é exclusivo para contas da secretaria.");
-    return false;
-  }
-
-  if (isSecretaryPortal && profile.role === "Secretario" && !profile.school_id) {
-    await supabaseClient.auth.signOut();
-    showToast("Solicite ao Super Admin a associação da sua conta a uma escola.");
-    return false;
-  }
-
-  if (!isSecretaryPortal && profile.role === "Secretario") {
+  if (profile.role === "Secretario") {
     await supabaseClient.auth.signOut();
     showToast("A secretaria deve entrar pelo portal separado.");
     return false;
@@ -456,22 +423,6 @@ async function activateSession(user, expectedRole, requestedName = "") {
     return true;
   }
 
-  if (currentRole === "Secretario") {
-    const accountsResult = await loadPendingAccounts();
-    if (!accountsResult.ok) {
-      await supabaseClient.auth.signOut();
-      currentUserId = null;
-      pendingAccounts = [];
-      currentView = "login";
-      render();
-      showToast(`Erro ao carregar cadastros: ${accountsResult.error}`);
-      return false;
-    }
-    currentView = "secretaria-aprovacao";
-    render();
-    return true;
-  }
-
   const loadResult = await loadPatients();
   if (!loadResult.ok) {
     await supabaseClient.auth.signOut();
@@ -499,19 +450,19 @@ function loginView() {
       </section>
       <section class="login-panel">
         <form class="login-card" id="loginForm">
-          <h1>${isSecretaryPortal ? "Acesso da secretaria" : "Bem-vindo(a)"}</h1><p class="subtitle">${isSecretaryPortal ? "Entre para aprovar os cadastros do sistema" : "Acesse o prontuário odontológico"}</p>
-          ${isSecretaryPortal ? "" : `<div class="field"><label for="fullName">Nome completo</label><div class="input-wrap">${icon("user")}<input id="fullName" type="text" value="${esc(currentUserName)}" placeholder="Digite seu nome completo" required></div></div>`}
+          <h1>Bem-vindo(a)</h1><p class="subtitle">Acesse o prontuário odontológico</p>
+          <div class="field"><label for="fullName">Nome completo</label><div class="input-wrap">${icon("user")}<input id="fullName" type="text" value="${esc(currentUserName)}" placeholder="Digite seu nome completo" required></div></div>
           <div class="field"><label for="email">E-mail</label><div class="input-wrap">${icon("mail")}<input id="email" type="email" placeholder="nome@universidade.com" required></div></div>
           <div class="field"><label for="password">Senha</label><div class="input-wrap">${icon("lock-keyhole")}<input id="password" type="password" placeholder="Digite sua senha" required></div></div>
-          ${isSecretaryPortal ? "" : `<label class="field-label">Perfil de acesso</label>
+          <label class="field-label">Perfil de acesso</label>
           <div class="role-row">
             <label class="role-option"><input type="radio" name="role" value="Aluno" checked><span>${icon("graduation-cap")} Aluno</span></label>
             <label class="role-option"><input type="radio" name="role" value="Professor"><span>${icon("user-round")} Professor</span></label>
-          </div>`}
-          ${isSecretaryPortal ? "" : `<div class="field"><label for="signupSchool">Escola para o cadastro</label><div class="input-wrap"><select id="signupSchool"><option value="">Carregando escolas...</option></select></div></div>`}
+          </div>
+          <div class="field"><label for="signupSchool">Escola para o cadastro</label><div class="input-wrap"><select id="signupSchool"><option value="">Carregando escolas...</option></select></div></div>
           <div class="login-actions"><label class="remember"><input type="checkbox" checked> Lembrar-me</label><button type="button" class="text-button" id="forgotPassword">Esqueceu a senha?</button></div>
           <button class="btn btn-primary btn-full" type="submit">Entrar ${icon("arrow-right")}</button>
-          ${isSecretaryPortal ? "" : `<button class="btn btn-outline btn-full" type="button" id="signupButton" style="margin-top:10px">Criar conta</button>`}
+          <button class="btn btn-outline btn-full" type="button" id="signupButton" style="margin-top:10px">Criar conta</button>
           <button class="text-button" type="button" id="resendConfirmation" style="display:block;margin:14px auto 0">Reenviar confirmação de e-mail</button>
         </form>
       </section>
@@ -524,9 +475,7 @@ function loginView() {
       return;
     }
 
-    const requestedRole = isSecretaryPortal
-      ? "Secretario"
-      : document.querySelector('input[name="role"]:checked')?.value || "Aluno";
+    const requestedRole = document.querySelector('input[name="role"]:checked')?.value || "Aluno";
     const requestedName = document.getElementById("fullName")?.value.trim() || "";
     const email = document.getElementById("email").value.trim();
     const password = document.getElementById("password").value;
@@ -706,27 +655,12 @@ function superAdminSchoolsView() {
 
 function shell(content) {
   const professorMenu = currentRole === "Professor";
-  const secretaryMenu = currentRole === "Secretario";
   const superAdminMenu = currentRole === "SuperAdmin";
-  const profileName = currentUserName || (superAdminMenu ? "Super Admin" : secretaryMenu ? "Secretaria" : professorMenu ? "Professor" : "Aluno");
-  if (isSecretaryPortal) {
-    app.innerHTML = `
-      <div class="secretary-portal">
-        <header class="secretary-portal-header">
-          <div class="side-brand"><div class="side-mark"><img src="logo.png" alt=""></div><div class="side-name">DENTINHO TECH<small>Portal da secretaria</small></div></div>
-          <div class="secretary-session"><strong>${esc(profileName)}</strong><button class="btn btn-outline" id="logout">${icon("log-out")} Sair</button></div>
-        </header>
-        <main class="secretary-portal-content">${content}</main>
-      </div>
-      <div class="toast" id="toast">${icon("circle-check")}<span>Alterações salvas</span></div>`;
-    return;
-  }
+  const profileName = currentUserName || (superAdminMenu ? "Super Admin" : professorMenu ? "Professor" : "Aluno");
 
   const navigation = superAdminMenu
     ? `<button class="nav-item ${currentView === "superadmin-accounts" ? "active" : ""}" data-view="superadmin-accounts">${icon("users")}<span>Usuários e equipes</span></button>
       <button class="nav-item ${currentView === "superadmin-schools" ? "active" : ""}" data-view="superadmin-schools">${icon("school")}<span>Escolas</span></button>`
-    : secretaryMenu
-    ? `<button class="nav-item ${currentView === "secretaria-aprovacao" ? "active" : ""}" data-view="secretaria-aprovacao">${icon("shield-check")}<span>Aprovar cadastros</span></button>`
     : `<button class="nav-item ${currentView === "dashboard" ? "active" : ""}" data-view="dashboard">${icon("layout-dashboard")}<span>Painel inicial</span></button>
       ${professorMenu
         ? `<button class="nav-item ${currentView === "professor-aprovacao" ? "active" : ""}" data-view="professor-aprovacao">${icon("badge-check")}<span>Aprovações</span></button>`
@@ -744,7 +678,7 @@ function shell(content) {
           ${navigation}
           <button class="nav-item logout-nav" id="logout" type="button" aria-label="Sair da conta" title="Sair da conta">${icon("log-out")}<span>Sair</span></button>
         </nav>
-        <div class="side-profile"><div class="avatar">${esc(getInitials(profileName))}</div><div class="profile-copy"><strong>${esc(profileName)}</strong><span>${superAdminMenu ? "Super Administrador" : secretaryMenu ? "Secretaria" : professorMenu ? "Professor(a)" : "Aluno(a)"}</span></div></div>
+        <div class="side-profile"><div class="avatar">${esc(getInitials(profileName))}</div><div class="profile-copy"><strong>${esc(profileName)}</strong><span>${superAdminMenu ? "Super Administrador" : professorMenu ? "Professor(a)" : "Aluno(a)"}</span></div></div>
       </aside>
       <main class="main">
         <header class="topbar">
@@ -868,37 +802,6 @@ function professorApprovalView() {
       <table class="patient-table"><thead><tr><th>Paciente</th><th>Aluno</th><th>Data</th><th>Status</th><th></th></tr></thead><tbody>${patientRows || `<tr><td colspan="5">Nenhuma solicitação disponível</td></tr>`}</tbody></table>
     </section>
     ${reviewPanel}`;
-}
-
-function secretariaApprovalView() {
-  const rows = pendingAccounts.map(profile => `
-    <tr data-account-row="${profile.id}">
-      <td>${esc(profile.full_name || "Sem nome")}</td>
-      <td>${esc(profile.id)}</td>
-      <td><span class="status pending">Pendente</span></td>
-      <td>
-        <select class="form-control account-role" data-account-role="${profile.id}">
-          <option value="Aluno" ${profile.role === "Aluno" ? "selected" : ""}>Aluno</option>
-          <option value="Professor" ${profile.role === "Professor" ? "selected" : ""}>Professor</option>
-        </select>
-      </td>
-      <td>
-        <button class="btn btn-primary" data-approve-account="${profile.id}">${icon("badge-check")} Aprovar</button>
-        <button class="btn btn-outline" data-reject-account="${profile.id}">${icon("circle-x")} Rejeitar</button>
-      </td>
-    </tr>`).join("");
-
-  return `
-    <div class="page-heading">
-      <div><h1>Aprovação de cadastros</h1><p>Contas aguardando autorização da secretaria</p></div>
-    </div>
-    <section class="card">
-      <div class="card-header"><h2>Cadastros pendentes</h2><strong>${pendingAccounts.length}</strong></div>
-      <table class="patient-table">
-        <thead><tr><th>Nome</th><th>ID</th><th>Status</th><th>Papel</th><th>Ação</th></tr></thead>
-        <tbody>${rows || `<tr><td colspan="5">Nenhum cadastro pendente</td></tr>`}</tbody>
-      </table>
-    </section>`;
 }
 
 const steps = [
@@ -1222,16 +1125,7 @@ function render() {
   }
 
   let content = "";
-  if (isSecretaryPortal) {
-    if (currentRole !== "Secretario") {
-      currentView = "login";
-      loginView();
-      return;
-    }
-    currentView = "secretaria-aprovacao";
-    content = secretariaApprovalView();
-  }
-  else if (currentRole === "SuperAdmin") {
+  if (currentRole === "SuperAdmin") {
     if (currentView === "superadmin-schools") {
       content = superAdminSchoolsView();
     } else {
@@ -1241,7 +1135,6 @@ function render() {
   }
   else if (currentView === "dashboard") content = dashboardView();
   else if (currentView === "professor-aprovacao") content = professorApprovalView();
-  else if (currentView === "secretaria-aprovacao") content = secretariaApprovalView();
   else if (currentView === "identificacao") content = identificationView();
   else if (currentView === "anamnese-medica") content = medicalView();
   else if (currentView === "anamnese-odontologica") content = dentalAnamnesisView();
@@ -1427,40 +1320,6 @@ function bindEvents() {
     showToast("Status da escola atualizado.");
   }));
 
-  document.querySelectorAll("[data-approve-account]").forEach(button => button.addEventListener("click", async () => {
-    const accountId = button.dataset.approveAccount;
-    const roleSelect = document.querySelector(`[data-account-role="${accountId}"]`);
-    const role = roleSelect?.value || "Aluno";
-    const { error } = await supabaseClient.rpc("review_user_account", {
-      account_id: accountId,
-      approved_role: role,
-      approved: true
-    });
-    if (error) {
-      showToast(`Erro ao aprovar cadastro: ${error.message}`);
-      return;
-    }
-    await loadPendingAccounts();
-    render();
-    showToast("Cadastro aprovado");
-  }));
-
-  document.querySelectorAll("[data-reject-account]").forEach(button => button.addEventListener("click", async () => {
-    const accountId = button.dataset.rejectAccount;
-    const { error } = await supabaseClient.rpc("review_user_account", {
-      account_id: accountId,
-      approved_role: "Aluno",
-      approved: false
-    });
-    if (error) {
-      showToast(`Erro ao rejeitar cadastro: ${error.message}`);
-      return;
-    }
-    await loadPendingAccounts();
-    render();
-    showToast("Cadastro rejeitado");
-  }));
-
   document.querySelectorAll("[data-next]").forEach(button => button.addEventListener("click", () => {
     currentView = button.dataset.next;
     render();
@@ -1492,7 +1351,6 @@ function bindEvents() {
     currentRole = "Aluno";
     currentPatientId = null;
     patients = [];
-    pendingAccounts = [];
     adminProfiles = [];
     adminSchools = [];
     currentView = "login";
@@ -1852,7 +1710,6 @@ async function initializeApp() {
       currentRole = "Aluno";
       currentPatientId = null;
       patients = [];
-      pendingAccounts = [];
       adminProfiles = [];
       adminSchools = [];
       currentView = "login";
@@ -1870,7 +1727,7 @@ async function initializeApp() {
   }
 
   if (data.session) {
-    await activateSession(data.session.user, isSecretaryPortal ? "Secretario" : null);
+    await activateSession(data.session.user, null);
   } else {
     render();
     if (confirmationExpired) {

@@ -356,7 +356,7 @@ function showToast(message = "Alterações salvas") {
   setTimeout(() => toast.classList.remove("show"), 2200);
 }
 
-async function activateSession(user, expectedRole, requestedName = "") {
+async function activateSession(user, requestedName = "") {
   const { data: profile, error } = await supabaseClient
     .from("profiles")
     .select("full_name, role, account_status, school_id")
@@ -381,12 +381,6 @@ async function activateSession(user, expectedRole, requestedName = "") {
       ? "Seu cadastro foi rejeitado pela secretaria."
       : "Seu cadastro ainda aguarda aprovação da secretaria.";
     showToast(message);
-    return false;
-  }
-
-  if (profile.role !== "SuperAdmin" && expectedRole && profile.role !== expectedRole) {
-    await supabaseClient.auth.signOut();
-    showToast(`Esta conta está cadastrada como ${profile.role}. Selecione esse perfil para entrar.`);
     return false;
   }
 
@@ -450,24 +444,51 @@ function loginView() {
       </section>
       <section class="login-panel">
         <form class="login-card" id="loginForm">
-          <h1>Bem-vindo(a)</h1><p class="subtitle">Acesse o prontuário odontológico</p>
-          <div class="field"><label for="fullName">Nome completo</label><div class="input-wrap">${icon("user")}<input id="fullName" type="text" value="${esc(currentUserName)}" placeholder="Digite seu nome completo" required></div></div>
+          <h1 id="loginTitle">Bem-vindo(a)</h1><p class="subtitle" id="loginSubtitle">Acesse o prontuário odontológico</p>
+          <div class="field signup-only" hidden><label for="fullName">Nome completo</label><div class="input-wrap">${icon("user")}<input id="fullName" type="text" value="${esc(currentUserName)}" placeholder="Digite seu nome completo"></div></div>
           <div class="field"><label for="email">E-mail</label><div class="input-wrap">${icon("mail")}<input id="email" type="email" placeholder="nome@universidade.com" required></div></div>
           <div class="field"><label for="password">Senha</label><div class="input-wrap">${icon("lock-keyhole")}<input id="password" type="password" placeholder="Digite sua senha" required></div></div>
-          <label class="field-label">Perfil de acesso</label>
+          <div class="signup-only" hidden><label class="field-label">Perfil solicitado</label>
           <div class="role-row">
             <label class="role-option"><input type="radio" name="role" value="Aluno" checked><span>${icon("graduation-cap")} Aluno</span></label>
             <label class="role-option"><input type="radio" name="role" value="Professor"><span>${icon("user-round")} Professor</span></label>
-          </div>
-          <div class="field"><label for="signupSchool">Escola para o cadastro</label><div class="input-wrap"><select id="signupSchool"><option value="">Carregando escolas...</option></select></div></div>
+          </div></div>
+          <div class="field signup-only" hidden><label for="signupSchool">Escola para o cadastro</label><div class="input-wrap"><select id="signupSchool"><option value="">Carregando escolas...</option></select></div></div>
           <div class="login-actions"><label class="remember"><input type="checkbox" checked> Lembrar-me</label><button type="button" class="text-button" id="forgotPassword">Esqueceu a senha?</button></div>
-          <button class="btn btn-primary btn-full" type="submit">Entrar ${icon("arrow-right")}</button>
-          <button class="btn btn-outline btn-full" type="button" id="signupButton" style="margin-top:10px">Criar conta</button>
+          <button class="btn btn-primary btn-full" id="loginSubmit" type="submit">Entrar ${icon("arrow-right")}</button>
+          <button class="btn btn-outline btn-full" type="button" id="toggleSignup" style="margin-top:10px">Criar conta</button>
           <button class="text-button" type="button" id="resendConfirmation" style="display:block;margin:14px auto 0">Reenviar confirmação de e-mail</button>
         </form>
       </section>
       <div class="toast" id="toast">${icon("circle-check")}<span>Solicitação de recuperação enviada</span></div>
     </main>`;
+  let isSignupMode = false;
+  const form = document.getElementById("loginForm");
+  const fullNameInput = document.getElementById("fullName");
+  const schoolSelect = document.getElementById("signupSchool");
+  const setSignupMode = enabled => {
+    isSignupMode = enabled;
+    form.querySelectorAll(".signup-only").forEach(element => {
+      element.hidden = !enabled;
+    });
+    fullNameInput.required = enabled;
+    schoolSelect.required = enabled;
+    document.getElementById("loginTitle").textContent = enabled ? "Criar conta" : "Bem-vindo(a)";
+    document.getElementById("loginSubtitle").textContent = enabled
+      ? "Solicite acesso ao prontuário odontológico"
+      : "Acesse o prontuário odontológico";
+    document.getElementById("loginSubmit").innerHTML = enabled
+      ? `Criar conta ${icon("arrow-right")}`
+      : `Entrar ${icon("arrow-right")}`;
+    document.getElementById("toggleSignup").textContent = enabled
+      ? "Voltar para entrar"
+      : "Criar conta";
+    initIcons();
+  };
+  document.getElementById("toggleSignup").addEventListener("click", () => {
+    setSignupMode(!isSignupMode);
+  });
+
   document.getElementById("loginForm").addEventListener("submit", async event => {
     event.preventDefault();
     if (!supabaseClient) {
@@ -475,10 +496,49 @@ function loginView() {
       return;
     }
 
-    const requestedRole = document.querySelector('input[name="role"]:checked')?.value || "Aluno";
-    const requestedName = document.getElementById("fullName")?.value.trim() || "";
     const email = document.getElementById("email").value.trim();
     const password = document.getElementById("password").value;
+
+    if (isSignupMode) {
+      const name = fullNameInput.value.trim();
+      const requestedRole = document.querySelector('input[name="role"]:checked')?.value || "Aluno";
+      const schoolId = schoolSelect.value;
+      if (!["Aluno", "Professor"].includes(requestedRole)) {
+        showToast("O cadastro público está disponível somente para alunos e professores.");
+        return;
+      }
+      if (!name || password.length < 8) {
+        showToast("Informe seu nome e uma senha com pelo menos 8 caracteres.");
+        return;
+      }
+      if (!schoolId) {
+        showToast("Selecione a escola para solicitar o cadastro.");
+        return;
+      }
+
+      const { data, error } = await supabaseClient.auth.signUp({
+        email,
+        password,
+        options: {
+          data: {
+            full_name: name,
+            requested_role: requestedRole,
+            school_id: schoolId
+          },
+          emailRedirectTo: window.location.origin + window.location.pathname
+        }
+      });
+      if (error) {
+        showToast(`Não foi possível criar a conta: ${error.message}`);
+        return;
+      }
+      if (!data.session) {
+        showToast("Conta criada. Confirme o endereço pelo link enviado ao seu e-mail para entrar.");
+        return;
+      }
+      await activateSession(data.user, name);
+      return;
+    }
 
     const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
     if (error) {
@@ -486,53 +546,7 @@ function loginView() {
       return;
     }
 
-    await activateSession(data.user, requestedRole, requestedName);
-  });
-  document.getElementById("signupButton")?.addEventListener("click", async () => {
-    if (!supabaseClient) {
-      showToast("Configure a URL e a chave anon do Supabase em supabase-config.js.");
-      return;
-    }
-
-    const name = document.getElementById("fullName").value.trim();
-    const email = document.getElementById("email").value.trim();
-    const password = document.getElementById("password").value;
-    const requestedRole = document.querySelector('input[name="role"]:checked')?.value || "Aluno";
-    const schoolId = document.getElementById("signupSchool")?.value || "";
-    if (!["Aluno", "Professor"].includes(requestedRole)) {
-      showToast("O cadastro público está disponível somente para alunos e professores.");
-      return;
-    }
-    if (!name || !email || password.length < 8) {
-      showToast("Informe nome, e-mail válido e senha com pelo menos 8 caracteres.");
-      return;
-    }
-    if (!schoolId) {
-      showToast("Selecione a escola para solicitar o cadastro.");
-      return;
-    }
-
-    const { data, error } = await supabaseClient.auth.signUp({
-      email,
-      password,
-      options: {
-        data: {
-          full_name: name,
-          requested_role: requestedRole,
-          school_id: schoolId
-        },
-        emailRedirectTo: window.location.origin + window.location.pathname
-      }
-    });
-    if (error) {
-      showToast(`Não foi possível criar a conta: ${error.message}`);
-      return;
-    }
-    if (!data.session) {
-      showToast("Conta criada. Confirme o endereço pelo link enviado ao seu e-mail para entrar.");
-      return;
-    }
-    await activateSession(data.user, requestedRole, name);
+    await activateSession(data.user);
   });
   document.getElementById("resendConfirmation").addEventListener("click", async () => {
     const email = document.getElementById("email").value.trim();
@@ -1727,7 +1741,7 @@ async function initializeApp() {
   }
 
   if (data.session) {
-    await activateSession(data.session.user, null);
+    await activateSession(data.session.user);
   } else {
     render();
     if (confirmationExpired) {
